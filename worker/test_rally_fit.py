@@ -73,6 +73,12 @@ class RallyFitTests(unittest.TestCase):
         self.assertEqual(set(heavier.meetings), {i for i, _ in read.links})
         self.assertIs(heavier.flights[0], self.solo[0].fit)  # no longer handing over: its own fit
 
+    def test_a_flight_flung_so_far_off_that_its_drag_overflows_does_not_stop_the_fit(self):
+        # On this simulated rally two flights are fitted 30-85 m off the court, one at 500 m/s:
+        # the hand-over between them cannot be linearised there, and says nothing.
+        from evaluation.rally_end_benchmark import scenarios, score_scenario
+        self.assertEqual(score_scenario(scenarios(48, 9840)[47])["seed"], 9887)
+
     def test_the_landing_of_the_last_flight_is_within_30_cm(self):
         flight, terminal = self.flights[-1][0], self.flights[-1][1]
         landed = simulate(flight.p0, flight.v0, [flight.end_time - flight.start_time], terminal)[0]

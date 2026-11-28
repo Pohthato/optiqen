@@ -412,6 +412,8 @@ On the 960 seen rally ends it changed three rallies:
 - **On the fresh seeds 9720–9839 it changed one rally.** Seed 9825's last shot was wrong and its end in at 99.9 %, with the winner right by chance. It now has the right last shot and its end is too close to call (0.89 in).
 - **Seeds 9720–9839 are now seen**, for rally ends. The next fresh rally ends start at 9840, shots and hits still at 18180.
 
+**A flight flung so far off that its drag overflows does not stop the rally fit (2026-11-28).** On fresh rally-end seed 9887 the rally fit put two flights 30–85 m off the court, one at 500 m/s. The hand-over between them could not be linearised there: its Jacobians overflowed, and the whole uncertainty matrix with them. The rally analysis then stopped with "SVD did not converge", in the benchmark, and would on a real clip. Such a hand-over now says nothing (`rally_fit`, `normal_equations`). Seed 9887 now reads no end. The truth is into the net, with the last shot not found.
+
 ## Decisions
 
 - **The end comes from the flight.** The players' reactions and the sound could add to it later; the flight is what every camera tier sees.

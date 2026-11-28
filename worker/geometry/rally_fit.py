@@ -364,6 +364,8 @@ def _fit_together(
             hessian[7 * i + 6, 7 * i + 6] += 1.0 / CLOCK_SIGMA**2 if free else 1.0
             gradient[7 * i + 6] += (x[i, 6] - 1.0) / CLOCK_SIGMA**2 if free else 0.0
         for k, (i, gap, a_jac, b_jac, rate) in enumerate(handover_terms(blocks, tau)):
+            if not (np.isfinite(a_jac).all() and np.isfinite(b_jac).all()):
+                continue  # flights flung so far off that their drag overflows say nothing of where they meet
             row = np.zeros((3, size))
             row[:, 7 * i : 7 * i + 7] = a_jac
             row[:, 7 * i + 7 : 7 * i + 14] = b_jac
