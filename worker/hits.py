@@ -40,6 +40,7 @@ HARD_GAP_MS = 500.0  # longer without the shuttle: no flight bridges it
 MIN_PIECE = 6  # detections a piece needs to be fitted as a flight
 SOUND_SPLIT_GAIN = 40.0  # noise units a sound-backed boundary must explain to be a hit
 FLIGHT_SPLIT_GAIN = 150.0  # and a boundary with no sound
+CARRIES_ON = 0.5  # flights whose image velocities differ by less than this share of the faster are one (Clips 6-10: hits differ by 0.78 and up, splits by 0.26 and below)
 OUTLIER_SIGMAS = 6.0  # a detection's misfit is capped here when costing a fit
 MAX_CONTACT_HEIGHT_M = 3.5
 CONTACT_BOX = ((-1.5, 6.7), (-2.0, 15.4))  # where a racket can meet the shuttle (x, y)
@@ -194,6 +195,24 @@ def _projected_meet(a: FlightFit, b: FlightFit, camera: Camera, low_ms: float, h
     views = _Views([camera] * len(times))
     gap = np.hypot(*(views.project(a.positions_at(times)[None])[0] - views.project(b.positions_at(np.maximum(times, b.start_ms))[None])[0]).T)
     return float(times[int(np.argmin(gap))])
+
+
+def _carries_on(a: FlightFit, b: FlightFit, camera: Camera, low_ms: float, high_ms: float) -> bool:
+    """Whether flight a runs on into flight b where they meet: both still go the same way along
+    the court, and in the image their velocities differ by less than CARRIES_ON of the faster
+    one's. A hit sends the shuttle back along the court; seen along the line of sight, as a far
+    hit is from behind, that turn barely shows in the image, but it does in the fitted flights."""
+    met = _projected_meet(a, b, camera, low_ms, high_ms)
+    views = _Views([camera] * 2)
+
+    def motion(fit: FlightFit) -> tuple[np.ndarray, float]:
+        at = max(met, fit.start_ms + 5.0)  # a flight stands still before it starts
+        ends = fit.positions_at([at - 5.0, at + 5.0])
+        image = views.project(ends[None])[0]
+        return image[1] - image[0], float(ends[1][1] - ends[0][1])
+
+    (va, ya), (vb, yb) = motion(a), motion(b)
+    return ya * yb > 0.0 and float(np.linalg.norm(vb - va)) < CARRIES_ON * max(float(np.linalg.norm(va)), float(np.linalg.norm(vb)))
 
 
 def _image_meet(track, times: np.ndarray, before: list[int], after: list[int], jitter_px: float) -> float | None:
@@ -474,6 +493,11 @@ def _read(track, times: np.ndarray, cameras, sounds: list[float] | None, jitter_
                     heard = any(sound is not None for sound in sound_of[before:after])
                     if continues(after, SOUND_SPLIT_GAIN if heard else FLIGHT_SPLIT_GAIN):
                         continue
+            elif _carries_on(pieces[i].fit, pieces[i + 1].fit, cameras[pieces[i + 1].indices[0]], float(times[pieces[i].indices[-1]]), float(times[pieces[i + 1].indices[0]])):
+                # A racket changes the shuttle's path. Real flights do not follow the model
+                # exactly, so a long one may fit better cut in two, most easily where another
+                # court's sound backs the cut; halves that run on into each other are one flight.
+                continue
             met, where = meeting(i)
             seen = pieces[i] if pieces[i].fit is not None else pieces[i + 1]
             if _plausible_contact(where, _spread(seen.fit, met if met is not None else float(times[seen.indices[0]]))):

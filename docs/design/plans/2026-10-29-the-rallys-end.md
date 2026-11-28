@@ -421,6 +421,27 @@ On the 960 seen rally ends it changed three rallies:
 - **Your clips.** Alone it changes nothing on them, with sound or without.
 - **Seen rally ends 9240–9359.** No call changed. Three stressed rallies are no longer cut short: 9260 (3 shots to 4), 9341 (4 to 7) and 9275 (2 to 5, now with the right last shot). Standard unchanged.
 
+**Halves of a flight that run on into each other are no hit (2026-11-28).** A racket changes the shuttle's path. Where two fitted flights meet, the cut between them is now no hit when, at the meeting, their image velocities differ by less than half the faster one's, and their fitted velocities along the court have the same sign (`hits._carries_on`). On your clips with sound, every labelled hit between two fitted flights differs by 0.78 or more, and twelve of the extras by 0.26 or less. The sign is there for hits seen along the line of sight: a far hit from behind barely turns in the image, but its flights go opposite ways along the court. Without it, a real far hit on hits seed 17003 was lost. Only the hit is dropped, not the cut: merging the two flights instead made Clip 10's clear after a 1.2 s gap look like the lift before it seen again, and lost that hit.
+
+Your clips, with sound, against adc9c27 (with the previous fix, which alone changes nothing on them):
+
+| | Before | Now |
+| --- | --- | --- |
+| Hits found, of 74 | 74 | 74 |
+| Extra hits | 25 | 12 |
+| Hitter right | 55 of 56 | 61 of 62 |
+| Names, macro-F1 | 0.77 (0.63–0.87) | 0.88 (0.77–0.95) |
+| Names, end to end | 0.66 | 0.80 |
+| Right last shot | 2 of 5 | 3 of 5 |
+| Ends called (all right) | 1 | 2 |
+
+- **Without sound** two extras go (precision 95 % to 97 %), and one name is lost. Clip 9's drop at 3.98 s is now "smash or drop" at 0.50. The cut it lost split the lift before it where the detector held the shuttle still for two frames. Fitted as one flight through those detections, the lift hands the drop a contact 1.4 m to the side, and the drop reads at 61 ± 19 m/s, where it read 40 ± 6.
+- **Simulated hits.** Seen seeds 17000–17059: standard unchanged; stressed precision 92.3 % to 92.8 %, recall the same. Fresh seeds 18180–18239: standard unchanged; stressed precision 89.7 % to 90.7 %, recall the same.
+- **Seen rally ends 9240–9359.** No call changed. Three stressed rallies lost shots. On two, the lost shots were false hits (9287 at 4.71 s; 9313 at 1.77 and 3.04 s). On the third, 9339, the rally's real last hit is lost: the shuttle falls steeply onto the far player seen from behind, and the outgoing flight's depth is fitted the wrong way (15 m/s away from the net where it went into it). Neither image nor sign can tell that one.
+- **Fresh rally ends 9840–9959** (with the previous fix). Stressed: no wrong call either way. 9898's out is now called, right, with the right last shot; 9896 gets its right last shot; 9897 goes from no end to too close to call. 9934 loses its out call, which was right: the incoming flight's direction along the court is fitted wrong in this miscalibrated world, and the cut differs by 0.42 in the image. The threshold was not moved for it: it was set on your clips, and moving it on the seeds that showed the miss would spend them.
+- **Fresh rally ends, standard.** No wrong call either way. 9901's out is now called, right; 9945 goes from no end to too close to call; 9896, 9901 and 9945 get their right last shot, and 9914, 9920 and 9931 are no longer cut short.
+- **Seen seeds.** Rally ends 9240–9959 and hits 17000–17059 and 18180–18239 are now seen. The next fresh rally ends start at 9960, hits at 18240.
+
 ## Decisions
 
 - **The end comes from the flight.** The players' reactions and the sound could add to it later; the flight is what every camera tier sees.

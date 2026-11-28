@@ -1,5 +1,6 @@
 # worker/test_hits.py
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -114,6 +115,18 @@ class SoundTests(unittest.TestCase):
         self.assertTrue(all(not near(result.hits, m * 1000) for m in middles))
         self.assertGreaterEqual(sum(e <= 33 for e in errors(result.hits)), len(TRUTH_MS) - 1)
         self.assertTrue(result.rejected_sounds)
+
+    def test_a_flight_cut_where_another_court_was_heard_but_running_on_is_one_flight(self):
+        # Real flights fit the model less well than the detector sees them, so another court's
+        # sound can cut one that fits better in two. Here every sound's cut stands; where the
+        # halves run on into each other in the image, there was no hit.
+        middles = [(f.start_time + f.end_time) / 2 for f in RALLY.flights]
+        clip = clip_of(distractor_times=middles)
+        onsets = detect_onsets(clip.audio, SAMPLE_RATE, min_gap_ms=ONSET_GAP_MS)
+        with mock.patch("hits.SOUND_SPLIT_GAIN", -1e9):
+            result = find_hits(seen(clip), times(len(clip.cameras)), clip.cameras, onsets)
+        self.assertEqual([near(result.hits, m * 1000) for m in (middles[2], middles[5])], [[], []])
+        self.assertEqual(sum(e <= 33 for e in errors(result.hits)), len(TRUTH_MS))
 
     def test_a_sound_80_ms_before_every_hit_does_not_hide_the_hits(self):
         before = [heard - 0.08 for heard in clip_of().contact_audio_times]
