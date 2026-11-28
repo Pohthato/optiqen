@@ -414,6 +414,13 @@ On the 960 seen rally ends it changed three rallies:
 
 **A flight flung so far off that its drag overflows does not stop the rally fit (2026-11-28).** On fresh rally-end seed 9887 the rally fit put two flights 30–85 m off the court, one at 500 m/s. The hand-over between them could not be linearised there: its Jacobians overflowed, and the whole uncertainty matrix with them. The rally analysis then stopped with "SVD did not converge", in the benchmark, and would on a real clip. Such a hand-over now says nothing (`rally_fit`, `normal_equations`). Seed 9887 now reads no end. The truth is into the net, with the last shot not found.
 
+**Your clips with their sound (2026-11-28).** Every score on your clips so far was made without their sound, since this laptop has no ffmpeg of its own. FlexSim ships one, so the clips can now be read as the worker image reads them. With sound, at adc9c27, all 74 labelled hits are found, but 25 more are too: precision 75 %, against 95 % without sound. Shot names fall from 0.93 to 0.77 (macro-F1), and the right last shot is found on 2 of the 5 clips, against 5 of 5. Most of the extra hits are "sound and flights": another court's sound cuts one flight in two. A sound-backed cut needs only 40 noise units of gain, and a long real flight fits the model less well than the detector sees it, so it gains that much from almost any cut. The next two fixes are for that.
+
+**The next shot long after did not end the rally when hits were found in between (2026-11-28).** A shot that did not come down ended the rally when the next shot came more than 3.5 s later. But the hits between may simply have made no shots, their contacts read where no racket can be. On Clip 10 with sound, once the false cut at 8.57 s is gone (next fix), the far player's lift at 9.15 s is read 3.8 m behind the near baseline. The near player's clear at 10.63 s is read beyond the far one, and the rally then stopped at 8.06 s, with 10 shots still to come. Now a gap that found hits fill, each soon after the last (`_went_on`, the rule that already keeps a rally going past a landing), is no break between rallies.
+
+- **Your clips.** Alone it changes nothing on them, with sound or without.
+- **Seen rally ends 9240–9359.** No call changed. Three stressed rallies are no longer cut short: 9260 (3 shots to 4), 9341 (4 to 7) and 9275 (2 to 5, now with the right last shot). Standard unchanged.
+
 ## Decisions
 
 - **The end comes from the flight.** The players' reactions and the sound could add to it later; the flight is what every camera tier sees.

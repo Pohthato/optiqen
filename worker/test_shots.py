@@ -313,6 +313,15 @@ class RallyEndTests(unittest.TestCase):
         self.assertFalse(_went_on(down, [down.hit_ms, *two_after]))  # its own hit does not count
         self.assertTrue(_went_on(down, [*two_after, down.hit_ms + 2700.0]))
 
+    def test_the_next_shot_long_after_did_not_end_the_rally_when_hits_were_found_in_between(self):
+        # The hits between made no shots (their contacts read where no racket can be), but they
+        # came one soon after another, so the rally went on.
+        p0 = np.array([2.5, 3.0, 2.5])
+        up = replace(self.landed(p0, solve_launch(p0, [2.5, 11.0, 0.0], 1.2)), landing=None)
+        later = replace(up, hit_ms=up.hit_ms + 4500.0, hitter="far")
+        self.assertEqual(_last_of_rally([up, later]), 0)  # nothing in between: the next rally
+        self.assertEqual(_last_of_rally([up, later], [up.hit_ms + t for t in (1100.0, 2600.0, 3600.0)]), 1)
+
 
 class RallyTests(unittest.TestCase):
     def test_a_rallys_shots_from_its_hits(self):

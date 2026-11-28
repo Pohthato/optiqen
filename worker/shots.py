@@ -680,7 +680,8 @@ def _last_of_rally(shots: list[ShotFacts], hits_ms: list[float] = ()) -> int | N
     went on; or the first that the next could not have replied to: it never reached the net, or
     surely met it below the tape, and the next was hit from the other side; it never reached the
     net and the next came from its own side later than any shot takes to reach it (the shuttle
-    stayed on this side); or the next came too long after;
+    stayed on this side); or the next came too long after, unless hits found in between, each
+    soon after the last, say the rally went on (they made no shots of their own);
     otherwise the last one."""
     for i, shot in enumerate(shots):
         after = shots[i + 1] if i + 1 < len(shots) else None
@@ -694,7 +695,7 @@ def _last_of_rally(shots: list[ShotFacts], hits_ms: list[float] = ()) -> int | N
         elif after is not None:
             gap_ms = after.hit_ms - shot.hit_ms
             short = shot.net is None or _surely_into_the_net(shot)
-            if (short and after.hitter != shot.hitter) or (shot.net is None and gap_ms > TO_THE_NET_S * 1000.0) or gap_ms > RALLY_GAP_S * 1000.0:
+            if (short and after.hitter != shot.hitter) or (shot.net is None and gap_ms > TO_THE_NET_S * 1000.0) or (gap_ms > RALLY_GAP_S * 1000.0 and not _went_on(shot, hits_ms)):
                 return i
     return len(shots) - 1 if shots else None
 
