@@ -42,6 +42,7 @@ SOUND_SPLIT_GAIN = 40.0  # noise units a sound-backed boundary must explain to b
 FLIGHT_SPLIT_GAIN = 150.0  # and a boundary with no sound
 CARRIES_ON = 0.5  # flights whose image velocities differ by less than this share of the faster are one (Clips 6-10: hits differ by 0.78 and up, splits by 0.26 and below)
 OUTLIER_SIGMAS = 6.0  # a detection's misfit is capped here when costing a fit
+SCRAP_EXPLAINED_SIGMAS = 3.0  # a scrap's sightings within this of a neighbouring flight are that flight's
 MAX_CONTACT_HEIGHT_M = 3.5
 CONTACT_BOX = ((-1.5, 6.7), (-2.0, 15.4))  # where a racket can meet the shuttle (x, y)
 MIN_OFFSET_HITS = 2  # sound-backed hits that must agree to measure the clip's audio/video offset
@@ -406,6 +407,30 @@ def _read(track, times: np.ndarray, cameras, sounds: list[float] | None, jitter_
             later = b.fit.positions_at([start, start + 1.0])
             guesses.append(np.concatenate([later[0], (later[1] - later[0]) * 1000.0]))
         return left, fitter.fit(joint[cut:], start, guesses)
+
+    # A scrap between two flights may be the last sightings of one and the first of the next, cut
+    # off together by a boundary set a sighting off the hit: give the flights their sightings back
+    # when they explain them, so the hit is one boundary between the two.
+    i = 1
+    while i < len(pieces) - 1:
+        a, scrap, b = pieces[i - 1 : i + 2]
+        if scrap.fit is None and a.fit is not None and b.fit is not None and joinable[i - 1] and joinable[i]:
+            rest = Piece(scrap.indices + b.indices, scrap.start_ms, b.fit, b.cost)
+            best = None
+            for cut in range(len(a.indices), len(a.indices) + len(scrap.indices) + 1):
+                left, right = resplit(a, rest, cut)
+                if left.fit is None or right.fit is None:
+                    continue
+                misses = np.concatenate([fitter.misfits(left)[len(a.indices) :], fitter.misfits(right)[: len(a.indices) + len(scrap.indices) - cut]])
+                if (misses <= SCRAP_EXPLAINED_SIGMAS * fitter.jitter).all() and (best is None or left.cost + right.cost < best[0]):
+                    best = (left.cost + right.cost, left, right)
+            if best is not None:
+                pieces[i - 1 : i + 2] = [best[1], best[2]]
+                heard = [sound for sound in sound_of[i - 1 : i + 1] if sound is not None]
+                sound_of[i - 1 : i + 1] = [min(heard, key=lambda s: abs(s - float(times[best[2].indices[0]]))) if heard else None]
+                joinable[i - 1 : i + 1] = [True]
+                continue
+        i += 1
 
     # Slide each surviving boundary to where its two flights fit best; drop it if it no longer pays.
     i = 0

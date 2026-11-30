@@ -446,6 +446,28 @@ Your clips, with sound, against adc9c27 (with the previous fix, which alone chan
 
 **A hit seen leaving in a few sightings is still a shot (2026-11-29).** A hit makes a shot only when the shuttle is seen leaving it in a fitted flight. When the first sightings after a hit were too few to fit (fewer than 6, cut off by the next sound or tracklet start), the hit made no shot, and its flight went to the shot before. On Clip 9 the near player's drop at 3.98 s was lost that way, and the lift before it read the drop's flight. Now such a hit takes the fitted flight right after its scrap, when no other hit starts there (`rally_shots`, `leaving`), and only when that flight carries on the scrap's tracklet, at most `LINK_GAP_FRAMES` missed frames later. Without that, on fresh seeds 9962 and 10043 a scrap was handed a flight seen 1.2 s and 3.3 s later, the rally ended at that shot, and 3 and 2 shots were lost. On your clips every flight taken this way starts on the frame after its scrap.
 
+**Sightings cut off across a hit go back to their flights (2026-11-29).** A sound sets a boundary at the sighting nearest the heard time. When it is one sighting off the hit, the few sightings between it and the real turn become a scrap of their own, too short to fit, and both of its ends become hits. On Clip 9 that made a false hit at 6.17 s, 0.17 s after the smash at 6.00 s. Now a scrap between two fitted flights is handed back to them when, cut at some point, each flight explains its share within 3 jitters (`hits._read`, `SCRAP_EXPLAINED_SIGMAS`). The cut that fits both best is the hit, and the nearer of the two sounds stays with it.
+
+Your clips, with sound, against 7d3afbd (all three fixes; the first two alone made Clip 6's winner wrong):
+
+| | Before | Now |
+| --- | --- | --- |
+| Hits found, of 74 | 74 | 74 |
+| Extra hits | 12 | 8 |
+| Hitter right | 61 of 62 | 68 of 69 |
+| Names, macro-F1 | 0.88 | 0.89 |
+| Names, end to end | 0.80 | 0.86 |
+| Right last shot | 3 of 5 | 4 of 5 |
+| Ends called (all right) | 2 | 3 |
+| Winners called (all right) | 2 | 2 |
+
+- **Clip 9** is now exact: 8 hits found of 8, every name right. **Clip 6** reads "net, winner too close to call", where the first two fixes alone read the wrong winner.
+- **Without sound** the third fix changes nothing. Three more shots are found, and the hitter is right on 68 of 69, against 66 of 66: the new one is wrong, at 20.81 s on Clip 10. Names fall from 0.93 to 0.90 (macro-F1), 0.88 to 0.87 end to end. Clip 6 loses its right last shot: silent, the fall down the net at 15.39 s is now read as a far shot. Its end was too close to call before and still is.
+- **Simulated hits.** Seen seeds 18180–18239: unchanged. Fresh seeds 18240–18299: stressed precision 90.6 % to 90.9 % and recall 82.3 % to 82.6 %; standard precision 97.4 % to 97.7 %, recall the same.
+- **Seen rally ends 9840–9959.** No wrong call either way. Stressed: ends called 40 to 41, winners called 41 to 40, right last shot 81 to 82. Standard: ends called 53 to 53, winners 51 to 50, right last shot 89 to 91. The winners lost are 9907 and 9943, both into the net from the corner, now too close to call.
+- **Fresh rally ends 9960–10079.** No new wrong call: the three stressed and two standard wrong calls are on the same seeds as before. Stressed: ends called 45 to 46 (the new one right), winners called 40 to 40, right last shot 88 to 88; 10059, into the net, has its winner too close to call, and 10036 loses its in call, which was right. Standard: ends called 53 to 55, winners 52 to 53 (the new ones right), right last shot 95 to 94.
+- **Seen seeds.** Rally ends 9960–10079 and hits 18240–18299 are now seen. The next fresh rally ends start at 10080, hits at 18300.
+
 ## Decisions
 
 - **The end comes from the flight.** The players' reactions and the sound could add to it later; the flight is what every camera tier sees.

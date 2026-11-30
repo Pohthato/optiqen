@@ -128,6 +128,21 @@ class SoundTests(unittest.TestCase):
         self.assertEqual([near(result.hits, m * 1000) for m in (middles[2], middles[5])], [[], []])
         self.assertEqual(sum(e <= 33 for e in errors(result.hits)), len(TRUTH_MS))
 
+    def test_sightings_cut_off_across_a_hit_go_back_to_their_flights(self):
+        # Clip 9's smash: the first sightings after each hit are missed, so its sound sets the
+        # boundary a sighting early, and another sound 180 ms on cuts the outgoing flight again.
+        # The incoming flight's last sighting and the outgoing one's first are left as a scrap
+        # between two boundaries, each a hit; given back to their flights, they leave one.
+        clip = clip_of(distractor_times=[heard + 0.18 for heard in clip_of().contact_audio_times[1:]])
+        stamps = times(len(clip.cameras))
+        track = seen(clip)
+        for contact in RALLY.contacts[1:]:
+            first = next(i for i, t in enumerate(stamps) if t > contact.time * 1000)
+            track[first : first + 3] = [None] * 3
+        result = find_hits(track, stamps, clip.cameras, detect_onsets(clip.audio, SAMPLE_RATE, min_gap_ms=ONSET_GAP_MS))
+        self.assertEqual(len(result.hits), len(TRUTH_MS))
+        self.assertTrue(all(e <= 33 for e in errors(result.hits)))
+
     def test_a_sound_80_ms_before_every_hit_does_not_hide_the_hits(self):
         before = [heard - 0.08 for heard in clip_of().contact_audio_times]
         clip = clip_of(distractor_times=before)
