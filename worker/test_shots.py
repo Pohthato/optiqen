@@ -191,6 +191,23 @@ class RallyEndTests(unittest.TestCase):
         self.assertTrue(0.5 <= unsure.p_half < 0.95)
         self.assertGreater(rally_end([inside]).p_half, 0.999)
 
+    def test_the_winner_is_too_close_to_call_when_the_last_shot_was_seen_only_on_the_net(self):
+        # Clip 6's end: the near player's net shot falls down the net, and its fall, seen from
+        # behind the court, is read as the far player's shot into it. The far player's own shot
+        # into the net, low by the net, looks the same: who hit it last is not known.
+        before = self.landed([2.5, 3.0, 2.0], [0.0, 8.0, 3.0])
+        into = replace(self.landed([2.5, 5.0, 1.0], [0.0, 9.0, 1.2]), hitter="far", contact=(2.5, 7.5, 1.0))
+        seen = rally_end([before, into])
+        self.assertEqual((seen.call, seen.winner), ("net", "near"))
+        doubt = rally_end([before, replace(into, on_the_net=True)])
+        self.assertEqual((doubt.call, doubt.winner), ("net", "too close to call"))
+        self.assertLessEqual(doubt.p_half, 0.5)
+        self.assertEqual(rally_end([replace(before, hitter="far"), replace(into, on_the_net=True)]).winner, "near")  # no shot before from the other half
+        p0 = np.array([2.5, 3.0, 2.5])
+        inside = self.landed(p0, solve_launch(p0, [2.5, 11.0, 0.0], 1.2))
+        landed = rally_end([replace(inside, hitter="far"), replace(inside, on_the_net=True)])  # one read to get over did not fall down the net
+        self.assertEqual((landed.call, landed.winner), ("in", "near"))
+
     def test_a_sighting_may_be_on_the_net_only_when_its_ray_passes_through_it(self):
         behind = Camera.look_at((3.05, -6.0, 3.0), (3.05, 6.7, 1.0), 1500.0, (1920, 1080))
         side = Camera.look_at((-9.0, 6.7, 3.0), (3.05, 6.7, 1.0), 1500.0, (1920, 1080))

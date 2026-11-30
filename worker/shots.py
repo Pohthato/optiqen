@@ -122,6 +122,7 @@ class ShotFacts:
     # and the hit time's errors, so draws from it are whole flights that agree with each other.
     launch_covariance: tuple[tuple[float, ...], ...] = ()
     seen_over: bool = False  # seen well beyond the net, so it got over whatever its clearance says
+    on_the_net: bool = False  # every sighting of it may be on the net: it may be the shot before falling down it
 
 
 @dataclass(frozen=True)
@@ -138,7 +139,9 @@ def rally_end(shots: list[ShotFacts]) -> RallyEnd | None:
     """How the rally ended, from its last shot (rally_shots ends the rally where the shuttle came
     down), and who won: the hitter when it was in, the other player when it was out or in the
     net, so the winner can be sure when the end is not, unless it is unsure which half the shot
-    came from. None when the end was not seen."""
+    came from, or whether it was a shot at all: read as meeting the net and seen only where the
+    net is in the image, after a shot from the other half, it may be that one falling down the
+    net. None when the end was not seen."""
     if not shots or shots[-1].landing is None:
         return None
     shot, landing = shots[-1], shots[-1].landing
@@ -148,6 +151,8 @@ def rally_end(shots: list[ShotFacts]) -> RallyEnd | None:
     winner = shot.hitter if p["in"] >= CALL_CONFIDENCE else other if p["in"] <= 1.0 - CALL_CONFIDENCE else "too close to call"
     far_half = _normal_cdf((shot.contact[1] - NET_Y_M) / max(shot.contact_sigma[1], 1e-6))
     p_half = far_half if shot.hitter == "far" else 1.0 - far_half
+    if shot.on_the_net and landing.p_over_net < CALL_CONFIDENCE and len(shots) > 1 and shots[-2].hitter != shot.hitter:
+        p_half = min(p_half, 0.5)  # its hitter's, or the other's, as likely as not
     if p_half < CALL_CONFIDENCE:
         winner = "too close to call"
     return RallyEnd(landing.time_ms, p, likeliest if p[likeliest] >= CALL_CONFIDENCE else "too close to call", winner, landing.p_in, p_half)
@@ -506,7 +511,8 @@ def rally_shots(
         last = shot_flights[j][3][-1]
         past_net = (float(fit.position_at(float(times[last]))[1]) - NET_Y_M) * (1.0 if hitter == "near" else -1.0)
         seen_over = past_net >= SEEN_PAST_NET_M and not _may_be_on_the_net(cameras[last], track[last])
-        return _judged(replace(facts, terminal_velocity=Estimate(float(drag), float(drag_sigma)), terminal_flights=drag_flights, seen_over=seen_over), court)
+        on_the_net = all(_may_be_on_the_net(cameras[i], track[i]) for i in shot_flights[j][3])
+        return _judged(replace(facts, terminal_velocity=Estimate(float(drag), float(drag_sigma)), terminal_flights=drag_flights, seen_over=seen_over, on_the_net=on_the_net), court)
 
     def replied(j: int, fit: FlightFit, hit_ms: float, hitter: str, before: int | None = None) -> float | None:
         """When, after shot j's own flight and before frame `before` (the next hit's), the shuttle
