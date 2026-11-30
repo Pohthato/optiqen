@@ -38,7 +38,7 @@ from geometry.flight_fit import INLIER_SIGMAS, FlightFit, _Views, fit_flight
 from geometry.rally_fit import Reach, Seen, at_terminal_velocity, fit_rally, refit_as
 from geometry.rally_fit import terminal_velocity as measure_terminal_velocity
 from geometry.shuttle_physics import GRAVITY
-from hits import OFFSET_AGREEMENT_MS, Hit, _plausible_contact, _spread
+from hits import LINK_GAP_FRAMES, OFFSET_AGREEMENT_MS, Hit, _plausible_contact, _spread
 
 CENTRE_X_M = SINGLES_WIDTH_M / 2  # the centre line is shared by both service courts
 DOUBLES_X_M = (-DOUBLES_MARGIN_M, SINGLES_WIDTH_M + DOUBLES_MARGIN_M)  # the doubles sidelines' outer edges
@@ -455,14 +455,31 @@ def rally_shots(
     jitter = jitter_px if jitter_px is not None else max(float(analysis.noise_px), 2.0)
     hits = sorted(analysis.hits, key=lambda h: h.time_ms)
     fitted = [k for k, piece in enumerate(analysis.flights) if piece.fit is not None]
-    flown = [any(hit.frame in analysis.flights[k].indices for k in fitted) for hit in hits]
+    hit_frames = {hit.frame for hit in hits}
+
+    def leaving(hit) -> int | None:
+        """The fitted piece the shuttle was seen leaving a hit in: the one the hit starts, or, when
+        that is a scrap too short to fit (a few sightings by the racket), the piece that carries on
+        right after it, unless another hit starts there."""
+        k = next(k for k, piece in enumerate(analysis.flights) if hit.frame in piece.indices)
+        if analysis.flights[k].fit is not None:
+            return k
+        if k + 1 == len(analysis.flights):
+            return None
+        scrap, after = analysis.flights[k], analysis.flights[k + 1]
+        if after.fit is not None and after.indices[0] - scrap.indices[-1] - 1 <= LINK_GAP_FRAMES and not hit_frames.intersection(after.indices):
+            return k + 1
+        return None
+
+    outgoing = [leaving(hit) for hit in hits]
+    flown = [k is not None for k in outgoing]
     # Hits with nothing seen of their flight, and the sounds that were made no hit: what they end depends on when they came.
     heard_ms = sorted([hit.time_ms for hit, seen_flying in zip(hits, flown) if not seen_flying] + [s - (analysis.audio_offset_ms or 0.0) for s in analysis.rejected_sounds])
     shot_flights = []  # per shot: (hit index, piece numbers, fit, detections)
     for n, hit in enumerate(hits):
         if not flown[n]:
             continue
-        first = next(k for k in fitted if hit.frame in analysis.flights[k].indices)
+        first = outgoing[n]
         until = next((hits[m].frame for m in range(n + 1, len(hits)) if flown[m]), None)
         members = [k for k in fitted if k >= first and (until is None or analysis.flights[k].indices[0] < until)]
         fit, indices, used = _one_flight([analysis.flights[k] for k in members], times, track, cameras)

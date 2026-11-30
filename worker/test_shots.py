@@ -11,7 +11,7 @@ from geometry.camera import Camera
 from geometry.court_model import COURT_LENGTH_M, DOUBLES_MARGIN_M, LONG_SERVICE_INSET_M, NET_Y_M, SHORT_SERVICE_M, SINGLES_WIDTH_M
 from geometry.flight_fit import FlightFit, fit_flight
 from geometry.shuttle_physics import FEATHER_TERMINAL_VELOCITY, simulate, solve_launch, time_at_height
-from hits import OFFSET_AGREEMENT_MS, ONSET_GAP_MS, Hit, Piece, find_hits
+from hits import LINK_GAP_FRAMES, OFFSET_AGREEMENT_MS, ONSET_GAP_MS, Hit, Piece, find_hits
 from shots import CALIBRATION_SCALE, LYING_MS, Estimate, Landing, _a_shot, _judged, _last_of_rally, _may_be_on_the_net, _may_be_sent_back, _not_to_be_called, _own_shot_still_coming, _played_again, _surely_into_the_net, _timing_sigma, _went_on, call_landing, flight_facts, landing_area, net_height_m, rally_end, rally_shots
 from simulation.audio import SAMPLE_RATE
 from simulation.clip import make_clip
@@ -466,6 +466,30 @@ class RallyTests(unittest.TestCase):
         self.assertEqual([s.hitter for s in shots], [RALLY.contacts[k].hitter for k in (0, 1, 2, 5, 6)])
         self.assertTrue(all(s.landing is None for s in shots[:-1]))
         self.assertEqual(shots[-1].landing.call, "in")
+
+    def test_a_hit_seen_leaving_in_a_few_sightings_too_short_to_fit_is_still_a_shot(self):
+        # Clip 9's drop: the first three sightings after the racket are no part of the flight's
+        # fit, and are cut off as a scrap; the hit's flight is the piece after them.
+        clip, analysis = self.analysed()
+        hit = analysis.hits[3]
+        k = next(k for k, piece in enumerate(analysis.flights) if hit.frame in piece.indices)
+        piece = analysis.flights[k]
+        self.assertEqual(piece.indices[0], hit.frame)
+        stamps = np.asarray(times(len(clip.cameras)), dtype=float)
+        track = seen(clip)
+        whole = list(analysis.flights)
+
+        def cut(skipped: int) -> list:
+            rest = piece.indices[3 + skipped :]
+            flight = fit_flight(stamps[rest], np.array([track[i] for i in rest], dtype=float), [clip.cameras[i] for i in rest])
+            analysis.flights = whole[:k] + [Piece(piece.indices[:3], piece.start_ms), Piece(rest, float(stamps[rest[0]]), flight)] + whole[k + 1 :]
+            return rally_shots(analysis, track, stamps, clip.cameras, court="singles")
+
+        shots = cut(0)
+        self.assertEqual([s.hitter for s in shots], [c.hitter for c in RALLY.contacts])
+        self.assertAlmostEqual(shots[3].hit_ms, hit.time_ms, delta=1.0)
+        # Not when the shuttle went unseen in between: what is seen next may be any later flight.
+        self.assertFalse(any(abs(s.hit_ms - hit.time_ms) <= 1.0 for s in cut(LINK_GAP_FRAMES + 2)))
 
     def test_a_last_shot_from_the_half_of_the_one_before_says_nothing_of_the_end(self):
         clip, analysis = self.analysed()
