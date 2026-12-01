@@ -1,107 +1,117 @@
 # worker/evaluation/hand_labels.py
-"""Hits and shot names labelled by hand in the hittimes format, and analyses scored against them.
+"""Clips labelled by hand in the labeller (golden schema version 2), and analyses scored against
+them: the blind labels, and beside them the checked ones, made after the analysis was seen.
 
-The format has one block per clip, with times in seconds and each shot's name in brackets:
-
-    Clip 9:
-    Serve time(far player serve):0.34
-    Near player hit times:1.07(middle net),2.6(lift)
-    Far Player hit times:1.75(middle net),3.98(drop)
+    python -m evaluation.hand_labels "Clips/Clip 9.labels.json=clip9.analysis.json" "Clips/Clip 8.labels.json=clip8.analysis.json"
 
 A found hit is matched to a labelled one, closest pairs first, within the tolerance. Its hitter
 and name are those of the analysis's shot that starts within 100 ms of it (the name: the most
-likely one). A labelled name stands for the golden labels it may be (`labels_for`).
+likely one). A labelled name stands for the golden labels it may be (`golden.labels_for`).
 
-A labelled name marks a detail with its word (`DETAIL_WORDS`: "cross smash", "backhand block",
-"jump out smash"). A name without the word is not taken as the other way: it may be cross and
-not say so. So on marked hits the report gives what the analysis said, and on the rest only how
-often it said the detail.
+Each hit marks cross, backhand and jump as yes, no or not said. On hits marked either way the
+report gives what the analysis called; on the rest only how often it said the mark.
 
-The hit whose notes say "end of rally" ended it, and the notes say how: "in", "out" or "into the
-net" (`END_WORDS`). The hitter won when it was in, and lost otherwise. The analysis ended the
-rally with its last shot, as its landing's call says; a shot not followed to the floor says
-nothing about the end.
+The rally's end names the hit that ended it and how: in, out or into the net. The hitter won when
+it was in, and lost otherwise. The analysis ended the rally with its last shot, as its landing's
+call says; a shot not followed to the floor says nothing about the end. The reason (winner, let
+in, forced or unforced) and the turn are scored against the analysis's own.
 
-    python -m evaluation.hand_labels Clips/hittimes.txt "Clip 9=clip9.analysis.json" "Clip 8=clip8.analysis.json"
+A checked file (`<clip>.checked.json` beside `<clip>.labels.json`) is scored too, and the report
+says how many of the disagreements listed were changed and how many of those changes took the
+analysis's answer. What the labeller could not tell is left out of the checked score. The true
+accuracy lies between the two scores: the blind one counts the labeller's own misses against the
+analysis, the checked one may count a doubtful change in its favour.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from evaluation.golden import GOLDEN_SHOT_LABELS, labels_for
+from evaluation.golden import GOLDEN_SHOT_LABELS, MARKS, labels_for, validate_golden, winner_of
 from evaluation.metrics import macro_f1, macro_f1_interval, match_events
 
 TOLERANCE_MS = 250.0  # hits timed by eye, some with the racket blurred or hidden
 SHOT_WITHIN_MS = 100.0
-DETAIL_WORDS = (("cross", "cros"), ("backhand", "backhand"), ("jump", "jump"))  # "cros net" too
-END_NOTE = "end of rally"
-END_WORDS = (("net", r"\bnet\b"), ("out", r"\bout\b"), ("in", r"\bin\b"))  # "into the net" is net
+TOO_CLOSE = "too close to call"
+RALLY_FIELDS = ("end", "reason", "turn")
+REASON_CALLS = {"winner": "winner", "let in": "let in", "forced error": "forced", "unforced error": "unforced"}
 
 
 @dataclass(frozen=True)
 class LabelledHit:
     time_ms: float
-    hitter: str  # "near" | "far"
-    name: str  # as written, without its notes
+    hitter: str | None  # "near" | "far"; None when the labeller could not tell
+    name: str  # as written
     labels: tuple[str, ...]  # the golden labels it may be; () when it is not scored
     end: str | None = None  # "in", "out" or "net" when the rally ended at this hit
+    marks: dict[str, bool | None] = field(default_factory=dict)  # cross, backhand, jump: yes, no or None
 
 
-def _clean(name: str) -> str:
-    """The name alone, in lower case: notes after a colon or comma, or in brackets, dropped."""
-    return " ".join(re.split(r"[:,(]", name.lower())[0].split())
+@dataclass(frozen=True)
+class ClipLabels:
+    clip: str
+    hits: list[LabelledHit]
+    reason: str | None  # "winner", "let in", "forced", "unforced"; None when not said
+    turn: float | str | None  # the hit it turned at, "none", or None when not said
+    ignored_ms: tuple[float, ...] = ()  # hits the labeller could not tell were hits: not scored either way
+    listed: tuple[dict, ...] = ()  # a checked file's disagreements, with what was done about each
+    changes: tuple[dict, ...] = ()  # a checked file's changes made after the analysis was seen
 
 
-def _end(name: str) -> str | None:
-    """How the rally ended at this hit, from the notes after its name; None when they do not say
-    it ended here, or not how."""
-    notes = name.lower()
-    if END_NOTE not in notes:
-        return None
-    notes = re.split(r"[:,]", notes, maxsplit=1)[-1]  # "jump out smash" is not out
-    return next((end for end, word in END_WORDS if re.search(word, notes)), None)
-
-
-def winner(hitter: str, end: str | None) -> str | None:
-    """Who won a rally that ended at `hitter`'s shot: the hitter when it was in, the other player
-    when it was out or in the net."""
-    if end is None:
-        return None
-    return hitter if end == "in" else "far" if hitter == "near" else "near"
-
-
-def read_labels(text: str) -> dict[str, list[LabelledHit]]:
-    """Every clip's labelled hits, in time order, by clip name ("Clip 9")."""
-    clips: dict[str, list[LabelledHit]] = {}
-    hits: list[LabelledHit] | None = None
-    for line in text.splitlines():
-        line = line.strip()
-        head = re.fullmatch(r"clip\s+(\d+)\s*:", line, re.IGNORECASE)
-        if head:
-            hits = clips.setdefault(f"Clip {head.group(1)}", [])
+def read_label_file(path: Path) -> ClipLabels:
+    """A clip's labels from its label file; in a checked file, what the labeller could not tell
+    is left unscored."""
+    doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    errors = validate_golden(doc)
+    if not errors and doc["schemaVersion"] != 2:
+        errors = ["hand labels need schema version 2 (each hit's hitter and name)"]
+    if not errors and len(doc.get("rallies") or []) > 1:
+        errors = ["a clip holds one rally"]
+    if errors:
+        raise ValueError(f"{path}: " + "; ".join(errors))
+    checked = doc.get("checked") or {}
+    cant = [item for item in checked.get("listed", []) if item["outcome"] == "cantTell"]
+    rally_unsure = {item["field"] for item in cant if item["field"] in RALLY_FIELDS}
+    hit_unsure = {(item["field"], item.get("timeMs")) for item in cant if item["field"] not in RALLY_FIELDS}
+    rally = (doc.get("rallies") or [{}])[0]
+    end = None if "end" in rally_unsure else rally.get("end")
+    hits, ignored = [], []
+    for shot in sorted(doc["shots"], key=lambda item: item["timeMs"]):
+        time = shot["timeMs"]
+        if ("hit", time) in hit_unsure:
+            ignored.append(time)
             continue
-        lower = line.lower()
-        if hits is None or ":" not in line:
-            continue
-        label, times = line.split(":", 1)
-        if lower.startswith("serve time"):
-            time = re.match(r"\s*(\d+(?:\.\d+)?)", times)
-            if time:
-                hits.append(LabelledHit(float(time.group(1)) * 1000.0, "far" if "far" in label.lower() else "near", "serve", ("serve",)))
-        elif "hit times" in lower:
-            hitter = "near" if lower.startswith("near") else "far"
-            for time, name in re.findall(r"(\d+(?:\.\d+)?)\s*(?:\(([^)]*)\))?", times):
-                hits.append(LabelledHit(float(time) * 1000.0, hitter, _clean(name), labels_for(name), _end(name)))
-    return {clip: sorted(found, key=lambda hit: hit.time_ms) for clip, found in clips.items()}
+        hits.append(LabelledHit(
+            time,
+            None if ("hitter", time) in hit_unsure else shot["hitter"],
+            shot["name"],
+            () if ("name", time) in hit_unsure else labels_for(shot["name"]),
+            end.get("how") if end and end["timeMs"] == time else None,
+            {key: None if (f"marks.{key}", time) in hit_unsure else shot["marks"][key] for key in MARKS},
+        ))
+    ignored += [item["timeMs"] for item in cant if item["field"] == "hit" and item.get("timeMs") not in ignored and item.get("timeMs") is not None]
+    return ClipLabels(
+        doc["clipId"], hits,
+        None if "reason" in rally_unsure else rally.get("reason"),
+        None if "turn" in rally_unsure else rally.get("turn"),
+        tuple(ignored), tuple(checked.get("listed", [])), tuple(checked.get("changes", [])),
+    )
+
+
+def checked_beside(path: Path) -> Path | None:
+    """The checked file beside a blind one ("Clip 9.labels.json" -> "Clip 9.checked.json"), if any."""
+    path = Path(path)
+    if not path.name.endswith(".labels.json"):
+        return None
+    checked = path.with_name(path.name[: -len(".labels.json")] + ".checked.json")
+    return checked if checked.is_file() else None
 
 
 def _top_name(shot: dict[str, Any] | None) -> str | None:
@@ -129,11 +139,16 @@ def said_end(analysis: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def match_clip(hits: list[LabelledHit], analysis: dict[str, Any], tolerance_ms: float = TOLERANCE_MS) -> tuple[list[dict], list[dict]]:
+def match_clip(labels: ClipLabels, analysis: dict[str, Any], tolerance_ms: float = TOLERANCE_MS) -> tuple[list[dict], list[dict]]:
     """Each labelled hit with what was found for it, and the found hits that match none. The hit
-    that ended the rally also carries how the analysis ended it."""
+    that ended the rally also carries how the analysis ended it. A found hit near one the
+    labeller could not tell was a hit is left out."""
+    hits = labels.hits
     shots = analysis.get("shots") or []
-    found = [event for event in analysis["events"] if event["type"] == "contact"]
+    found = [
+        event for event in analysis["events"]
+        if event["type"] == "contact" and not any(abs(event["timeMs"] - time) <= tolerance_ms for time in labels.ignored_ms)
+    ]
 
     def shot_at(time_ms: float) -> dict[str, Any] | None:
         near = [shot for shot in shots if abs(shot["hitMs"] - time_ms) <= SHOT_WITHIN_MS]
@@ -153,7 +168,8 @@ def match_clip(hits: list[LabelledHit], analysis: dict[str, Any], tolerance_ms: 
             "predicted": _top_name(shot),
             "call": (shot or {}).get("name", {}).get("call"),
             "sure": _sureness(shot),
-            **{key: ((shot or {}).get("name") or {}).get(key) for key, _ in DETAIL_WORDS},
+            "marks": dict(hit.marks),
+            **{key: ((shot or {}).get("name") or {}).get(key) for key in MARKS},
             "end": hit.end,
             "saidEnd": said_end(analysis) if hit.end is not None else None,
         })
@@ -196,20 +212,54 @@ def _calls(rows: list[dict]) -> dict[str, Any]:
 
 
 def _details(rows: list[dict]) -> dict[str, Any]:
-    """Each detail on the labelled hits, serves left out: how many names mark it; on those found
-    as shots, how often the analysis said each call (None: it did not know); on the other found
-    hits, how often it said the detail."""
+    """Each mark on the labelled hits, serves left out of the found ones: for hits marked yes and
+    hits marked no, how many, how many were found as shots and what the analysis called on those
+    (None: it did not know); on found hits marked neither way, how often the analysis said the mark
+    and how often it gave any answer."""
     found = [row for row in rows if row["shot"] is not None and row["name"] != "serve"]
     out = {}
-    for key, word in DETAIL_WORDS:
-        marked = [row for row in found if word in row["name"]]
-        rest = [row for row in found if word not in row["name"]]
-        calls = Counter((row[key] or {}).get("call") for row in marked)
+    for key in MARKS:
+        def marked(value: bool) -> dict[str, Any]:
+            shots = [row for row in found if row["marks"].get(key) is value]
+            calls = Counter((row[key] or {}).get("call") for row in shots)
+            return {"labelled": sum(row["marks"].get(key) is value for row in rows), "shots": len(shots), "calls": {str(call): n for call, n in sorted(calls.items(), key=str)}}
+
+        rest = [row for row in found if row["marks"].get(key) is None]
         out[key] = {
-            "marked": {"labelled": sum(word in row["name"] for row in rows), "shots": len(marked), "calls": {str(call): n for call, n in sorted(calls.items(), key=str)}},
-            "unmarked": {"shots": len(rest), "said": sum((row[key] or {}).get("call") == key for row in rest), "known": sum(row[key] is not None for row in rest)},
+            "yes": marked(True), "no": marked(False),
+            "notSaid": {"shots": len(rest), "said": sum((row[key] or {}).get("call") == key for row in rest), "known": sum(row[key] is not None for row in rest)},
         }
     return out
+
+
+def score_rally(labels: ClipLabels, analysis: dict[str, Any], tolerance_ms: float = TOLERANCE_MS) -> dict[str, Any]:
+    """The rally's reason and turn as labelled and as the analysis said them. A turn the analysis
+    puts at a shot is given as the labelled hit that shot was matched to ("shot n" when none);
+    the value's turn is given beside it."""
+    summary = analysis.get("summary") or {}
+    reasons = summary.get("reasons") or {}
+    rows, _ = match_clip(labels, analysis, tolerance_ms)
+    at_shot = {row["shot"]: row["timeMs"] for row in rows if row["shot"] is not None}
+
+    def turn(entry: dict[str, Any] | None) -> float | str | None:
+        call = (entry or {}).get("call")
+        if isinstance(call, int) and not isinstance(call, bool):
+            return at_shot.get(call, f"shot {call}")
+        return "none" if call == "no turn" else call
+
+    said = reasons.get("call")
+    return {
+        "reason": {"label": labels.reason, "said": REASON_CALLS.get(said, said), "p": reasons.get("p")},
+        "turn": {"label": labels.turn, "said": turn(reasons.get("turn")), "value": turn(summary.get("valueTurn"))},
+    }
+
+
+def _rally_calls(rallies: list[dict], key: str) -> dict[str, int]:
+    """Over the rallies whose `key` was labelled: how often the analysis gave an answer (not too
+    close to call) and how often it was the label."""
+    labelled = [rally[key] for rally in rallies if rally[key]["label"] is not None]
+    called = [item for item in labelled if item["said"] is not None and item["said"] != TOO_CLOSE]
+    return {"labelled": len(labelled), "called": len(called), "right": sum(item["said"] == item["label"] for item in called)}
 
 
 def _ends(rows: list[dict]) -> dict[str, Any] | None:
@@ -222,7 +272,7 @@ def _ends(rows: list[dict]) -> dict[str, Any] | None:
     for row in ended:
         said = row["saidEnd"] or {}
         rallies.append({
-            "timeMs": row["timeMs"], "hitter": row["hitter"], "name": row["name"], "end": row["end"], "winner": winner(row["hitter"], row["end"]),
+            "timeMs": row["timeMs"], "hitter": row["hitter"], "name": row["name"], "end": row["end"], "winner": winner_of(row["hitter"], row["end"]) if row["hitter"] else None,
             "lastShot": row["shot"] is not None and row["shot"] == said.get("shot"), "said": row["saidEnd"],
         })
     called = [rally for rally in rallies if (rally["said"] or {}).get("call") in ("in", "out", "net")]
@@ -235,11 +285,12 @@ def _ends(rows: list[dict]) -> dict[str, Any] | None:
     }
 
 
-def summarise(rows: list[dict], extras: list[dict]) -> dict[str, Any]:
-    """Hits, hitters, names and the rally's end over labelled hits from one clip or many."""
+def summarise(rows: list[dict], extras: list[dict], rallies: list[dict] = ()) -> dict[str, Any]:
+    """Hits, hitters, names and marks over labelled hits from one clip or many, and the rallies'
+    ends, reasons and turns (`rallies`: score_rally's, one per clip)."""
     matched = [row for row in rows if row["foundMs"] is not None]
     errors = np.array([row["foundMs"] - row["timeMs"] for row in matched])
-    known = [row for row in matched if row["foundHitter"] is not None]
+    known = [row for row in matched if row["foundHitter"] is not None and row["hitter"] is not None]
     named = [row for row in matched if row["labels"] and row["predicted"] is not None]
     confusion: dict[str, dict[str, int]] = {}
     for row in named:
@@ -261,6 +312,8 @@ def summarise(rows: list[dict], extras: list[dict]) -> dict[str, Any]:
         "names": None if not named else {"found": _names(rows, False), "endToEnd": _names(rows, True), "confusion": confusion, "calls": _calls(rows)},
         "details": _details(rows),
         "ends": _ends(rows),
+        "reasons": _rally_calls(list(rallies), "reason"),
+        "turns": _rally_calls(list(rallies), "turn"),
     }
 
 
@@ -277,10 +330,15 @@ def _line(title: str, report: dict[str, Any]) -> str:
         if alone["given"]:
             text += f", alone right {alone['right']} of {alone['given']} at mean p {alone['meanP']:.2f}"
     for key, detail in report["details"].items():
-        marked, rest = detail["marked"], detail["unmarked"]
-        if marked["shots"] or rest["said"]:
-            calls = ", ".join(f"{call} {n}" for call, n in marked["calls"].items())
-            text += f"\n  {key}: marked {marked['labelled']}, found {marked['shots']} ({calls or 'none'}); said on {rest['said']} of {rest['known']} unmarked"
+        yes, no, rest = detail["yes"], detail["no"], detail["notSaid"]
+        if yes["shots"] or no["shots"] or rest["said"]:
+            said = [", ".join(f"{call} {n}" for call, n in marks["calls"].items()) or "none" for marks in (yes, no)]
+            text += (f"\n  {key}: yes {yes['labelled']}, found {yes['shots']} ({said[0]}); no {no['labelled']}, found {no['shots']} ({said[1]});"
+                     f" said on {rest['said']} of {rest['known']} not marked")
+    for key in ("reasons", "turns"):
+        calls = report[key]
+        if calls["labelled"]:
+            text += f"\n  {key}: labelled {calls['labelled']}, called {calls['called']}, right {calls['right']}"
     ends = report["ends"]
     if ends:
         text += (f"\n  ends: labelled {ends['labelled']}, the last shot {ends['lastShot']}, called {ends['called']} (right {ends['right']}),"
@@ -304,30 +362,58 @@ def _line(title: str, report: dict[str, Any]) -> str:
     return text
 
 
+def _changes(labels: ClipLabels) -> dict[str, int]:
+    """A checked file's disagreements listed, how many the labeller changed, and how many changes
+    took the analysis's answer."""
+    return {
+        "listed": len(labels.listed),
+        "changed": sum(item["outcome"] == "changed" for item in labels.listed),
+        "toTheAnalysis": sum(change.get("analysisSaid") is not None and change.get("after") == change["analysisSaid"] for change in labels.changes),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Score analyses against hits and shot names labelled by hand.")
-    parser.add_argument("labels", type=Path, help="the hittimes file")
-    parser.add_argument("clips", nargs="+", help='"Clip 9=clip9.analysis.json", one per clip')
+    parser = argparse.ArgumentParser(description="Score analyses against clips labelled by hand: the blind labels, and the checked ones beside them.")
+    parser.add_argument("clips", nargs="+", help='"Clips/Clip 9.labels.json=clip9.analysis.json", one per clip')
     parser.add_argument("--tolerance-ms", type=float, default=TOLERANCE_MS)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
-    labelled = read_labels(args.labels.read_text(encoding="utf-8"))
     report: dict[str, Any] = {"toleranceMs": args.tolerance_ms, "clips": {}}
-    all_rows: list[dict] = []
-    all_extras: list[dict] = []
+    pooled: dict[str, tuple[list, list, list]] = {"blind": ([], [], []), "checked": ([], [], [])}
+    checked_clips = 0
     for item in args.clips:
-        clip, _, path = item.partition("=")
-        if clip not in labelled:
-            parser.error(f"{clip} is not in {args.labels}")
-        rows, extras = match_clip(labelled[clip], json.loads(Path(path).read_text(encoding="utf-8")), args.tolerance_ms)
-        report["clips"][clip] = summarise(rows, extras)
-        all_rows += rows
-        all_extras += extras
-        print(_line(clip, report["clips"][clip]))
+        path, _, analysis_path = item.partition("=")
+        analysis = json.loads(Path(analysis_path).read_text(encoding="utf-8"))
+        blind = read_label_file(Path(path))
+        beside = checked_beside(Path(path))
+        checked = read_label_file(beside) if beside else None
+        checked_clips += checked is not None
+        entry: dict[str, Any] = {}
+        for kind, labels in (("blind", blind), ("checked", checked)):
+            if labels is None:
+                entry[kind] = None
+                continue
+            rows, extras = match_clip(labels, analysis, args.tolerance_ms)
+            rally = score_rally(labels, analysis, args.tolerance_ms)
+            entry[kind] = summarise(rows, extras, [rally])
+            print(_line(f"{blind.clip} {kind}", entry[kind]))
+            for pool in (["blind", "checked"] if kind == "blind" and checked is None else [kind]):
+                pooled[pool][0].extend(rows)
+                pooled[pool][1].extend(extras)
+                pooled[pool][2].append(rally)
+        entry["changes"] = None if checked is None else _changes(checked)
+        if checked is not None:
+            changes = entry["changes"]
+            print(f"  changed after seeing the analysis: {changes['changed']} of {changes['listed']} listed, {changes['toTheAnalysis']} to the analysis's answer")
+        report["clips"][blind.clip] = entry
     if len(args.clips) > 1:
-        report["pooled"] = summarise(all_rows, all_extras)
-        ends = report["pooled"]["ends"]
-        print(_line("All", {**report["pooled"], "missed": [], "extra": [], "wrongHitter": [], "ends": ends and {**ends, "rallies": []}}))
+        report["pooled"] = {"blind": summarise(*pooled["blind"]), "checked": summarise(*pooled["checked"]) if checked_clips else None}
+        for kind, title in (("blind", "All blind"), ("checked", f"All checked ({checked_clips} of {len(args.clips)} clips checked)")):
+            if report["pooled"][kind] is None:
+                continue
+            summary = report["pooled"][kind]
+            ends = summary["ends"]
+            print(_line(title, {**summary, "missed": [], "extra": [], "wrongHitter": [], "ends": ends and {**ends, "rallies": []}}))
     if args.out:
         args.out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return 0

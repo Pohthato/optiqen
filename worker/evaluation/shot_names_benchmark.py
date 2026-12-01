@@ -20,7 +20,7 @@ model kept is learnt from every clip. Each clip's names are then taken with the 
     python -m evaluation.shot_names_benchmark measure --scenarios 120 --workers 12 --out held_out.npz
     python -m evaluation.shot_names_benchmark measure --scenarios 120 --workers 12 --stress --out stressed.npz
     python -m evaluation.shot_names_benchmark learn --rallies 3000 --workers 12
-    python -m evaluation.shot_names_benchmark adapt Clips/hittimes.txt "Clip 9=clip9.analysis.json" ... --named named/
+    python -m evaluation.shot_names_benchmark adapt "Clips/Clip 9.labels.json=clip9.analysis.json" ... --named named/
     python -m evaluation.shot_names_benchmark score held_out.npz stressed.npz --out names.json
     python -m evaluation.shot_names_benchmark context ShuttleSet
 """
@@ -37,7 +37,7 @@ from typing import Any
 
 import numpy as np
 
-from evaluation.hand_labels import LabelledHit, match_clip, read_labels, summarise
+from evaluation.hand_labels import ClipLabels, checked_beside, match_clip, read_label_file, summarise
 from evaluation.hits_benchmark import TOLERANCE_MS, simulate, standard_scenarios
 from evaluation import shuttleset
 from evaluation.metrics import macro_f1, macro_f1_interval, match_events
@@ -175,7 +175,7 @@ def score(model: Model, held_out: dict[str, np.ndarray]) -> dict[str, Any]:
     }
 
 
-def real_set(labelled: dict[str, list[LabelledHit]], analyses: dict[str, dict]) -> list[dict[str, Any]]:
+def real_set(labelled: dict[str, ClipLabels], analyses: dict[str, dict]) -> list[dict[str, Any]]:
     """Every hit named by hand that was found as a shot, serves left out (the rally names them):
     its clip, the names it may be, and its measured facts and draws of them."""
     rng = np.random.default_rng(0)
@@ -226,7 +226,7 @@ def named_again(analysis: dict[str, Any], model: Model, context: Context | None 
     return {**analysis, "shots": [{**shot, "name": name.entry()} for shot, name in zip(analysis["shots"], names)]}
 
 
-def adapt(prior: Model, labelled: dict[str, list[LabelledHit]], analyses: dict[str, dict], context: Context | None = None) -> tuple[Model, dict[str, Any], dict[str, dict]]:
+def adapt(prior: Model, labelled: dict[str, ClipLabels], analyses: dict[str, dict], context: Context | None = None) -> tuple[Model, dict[str, Any], dict[str, dict]]:
     """The model learnt from every clip's named shots, a report, and each clip named by a model
     learnt without it, with the shot before each when `context` is given."""
     rows = real_set(labelled, analyses)
@@ -268,8 +268,7 @@ def main(argv: list[str] | None = None) -> int:
     learning.add_argument("--workers", type=int, default=1)
     learning.add_argument("--out", type=Path, default=SIMULATED_PATH)
     adapting = commands.add_parser("adapt", help="move the simulated model by shots named by hand")
-    adapting.add_argument("labels", type=Path, help="the hittimes file")
-    adapting.add_argument("clips", nargs="+", help='"Clip 9=clip9.analysis.json", one per clip')
+    adapting.add_argument("clips", nargs="+", help='"Clips/Clip 9.labels.json=clip9.analysis.json", one per clip; the checked file beside it is used when there is one')
     adapting.add_argument("--prior", type=Path, default=SIMULATED_PATH)
     adapting.add_argument("--out", type=Path, default=MODEL_PATH)
     adapting.add_argument("--named", type=Path, help="a folder for each clip's analysis named by the model learnt without it")
@@ -292,8 +291,11 @@ def main(argv: list[str] | None = None) -> int:
         model.save(args.out)
         print(json.dumps(report))
     elif args.command == "adapt":
-        labelled = read_labels(args.labels.read_text(encoding="utf-8"))
-        paths = dict(item.partition("=")[::2] for item in args.clips)
+        labelled, paths = {}, {}
+        for item in args.clips:
+            label_path, _, analysis_path = item.partition("=")
+            labels = read_label_file(checked_beside(Path(label_path)) or Path(label_path))
+            labelled[labels.clip], paths[labels.clip] = labels, analysis_path
         analyses = {clip: json.loads(Path(path).read_text(encoding="utf-8")) for clip, path in paths.items()}
         model, report, named = adapt(Model.load(args.prior), labelled, analyses, Context.load())
         model.save(args.out)

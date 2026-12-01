@@ -11,7 +11,8 @@ import numpy as np
 
 from body import hit_body, standing_reach
 from evaluation.hits_benchmark import Scenario
-from evaluation.hand_labels import read_labels
+from evaluation.golden import labels_for
+from evaluation.hand_labels import ClipLabels, LabelledHit
 from evaluation.shot_names_benchmark import REAL_HOLDS, TEST_FIRST_SEED, adapt, learn_context, learning_set, measure_scenario, named_again, real_set, score_cross
 from geometry.court_model import NET_Y_M, SINGLES_WIDTH_M
 from geometry.shuttle_physics import simulate
@@ -221,7 +222,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual([call.cross.call for call in calls[1:]], ["cross" if x else "straight" for x in crossed[1:]])
 
 
-def canned_clip() -> tuple[str, dict]:
+def canned_clip() -> tuple[list[LabelledHit], dict]:
     """The canned rally named by hand, its block and net shot named the other way round from the
     simulator, and as an analysis file (only what names need of each shot)."""
     rally = canned_rally()
@@ -235,11 +236,10 @@ def canned_clip() -> tuple[str, dict]:
             "name": {"call": contact.kind, "p": {contact.kind: 1.0}, "backhand": {"call": "forehand", "p": 0.01}, "jump": None},  # as first named
         })
     swapped = {"block": "net", "net": "block"}
-    lines = [f"Serve time({rally.contacts[0].hitter} player serve):{rally.contacts[0].time}"]
-    for half in ("near", "far"):
-        lines.append(f"{half} player hit times:" + ",".join(f"{c.time}({swapped.get(c.kind, c.kind)})" for c in rally.contacts[1:] if c.hitter == half))
+    names = ["serve"] + [swapped.get(c.kind, c.kind) for c in rally.contacts[1:]]
+    hits = [LabelledHit(c.time * 1000.0, c.hitter, name, labels_for(name)) for c, name in zip(rally.contacts, names)]
     analysis = {"events": [{"type": "contact", "timeMs": shot["hitMs"], "evidence": "flights"} for shot in shots], "shots": shots, "summary": {"terminalVelocity": {"value": 6.7, "sigma": 0.05}}}
-    return "\n".join(lines), analysis
+    return hits, analysis
 
 
 class ContextTests(unittest.TestCase):
@@ -292,8 +292,8 @@ class RealTests(unittest.TestCase):
         self.assertGreater(p[1, NAMES.index("net")], 0.95)
 
     def test_clips_named_by_hand_move_the_names_and_each_is_named_by_a_model_learnt_without_it(self):
-        text, analysis = canned_clip()
-        labelled = {f"Clip {n}": read_labels(f"Clip {n}:\n" + text)[f"Clip {n}"] for n in (1, 2, 3)}
+        hits, analysis = canned_clip()
+        labelled = {f"Clip {n}": ClipLabels(f"Clip {n}", hits, None, None) for n in (1, 2, 3)}
         analyses = {clip: analysis for clip in labelled}
         rows = real_set(labelled, analyses)
         self.assertEqual(len(rows), 3 * (len(analysis["shots"]) - 1))  # every shot but the serve
