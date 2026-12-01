@@ -75,7 +75,16 @@
   .list tr.selected { background: rgba(183,250,89,.08); }
   .list td { padding: 0; }
   .list .grow { flex: 1; min-width: 0; }
-  .list select { padding: 2px 6px; font-size: 12px; }
+  .list select, .list input { padding: 2px 6px; font-size: 12px; }
+  #contacts tr { flex-wrap: wrap; }
+  #contacts .sub, .rally .sub { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-left: 17px; }
+  #contacts input { width: 100%; }
+  .rally { display: block; padding: 8px 4px; border-top: 1px solid var(--line); }
+  .rally .sub { padding-left: 0; margin-top: 6px; }
+  .rally .sub > span:first-child { width: 58px; color: var(--muted); font-size: 12px; }
+  .rally input { flex: 1; }
+  .mark-no { color: var(--danger); }
+  #analysis-command code { display: block; padding: 8px; border-radius: 8px; background: var(--raised); color: var(--ink); font: 12px ui-monospace, monospace; user-select: all; word-break: break-all; }
   .chip { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--raised); color: var(--muted); }
   .chip.ok { background: #2c4a2a; color: var(--accent); }
   .x { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 16px; padding: 0 4px; }
@@ -92,7 +101,6 @@
   <div class="files">
     <label class="btn primary">Open video<input id="video-file" type="file" accept="video/*" hidden></label>
     <label class="btn ghost">Load labels<input id="labels-file" type="file" accept=".json,application/json" hidden></label>
-    <label class="btn ghost">Load worker result<input id="result-file" type="file" accept=".json,application/json" hidden></label>
   </div>
   <div class="meta">
     <label>Clip <input id="clip-id" placeholder="clip-001"></label>
@@ -142,11 +150,14 @@
       <div class="row"><button id="propose" class="btn">Propose the rest <kbd>P</kbd></button><button id="accept-proposals" class="btn primary">Accept proposals <kbd>A</kbd></button></div>
       <p class="hint"><span style="color:#ffcc00">&#9679;</span> clicked &nbsp; <span style="color:#fb923c">&#9679;</span> proposal you moved &nbsp; <span style="color:#cbd5e1">&#9675;</span> proposal. Points from other frames are dimmed. A magnifier follows the cursor.</p>
       <ul id="kp-list" class="list"></ul>
+      <div id="analysis-command" class="hint"></div>
     </section>
 
     <section data-panel="hits">
       <h2>Hits</h2>
-      <p class="hint">Press <b>Find hits</b> once. Then <kbd>N</kbd> jumps to the next likely hit: step with <kbd>,</kbd> <kbd>.</kbd> to the frame where racket meets shuttle and click the shot. <kbd>X</kbd> skips a sound that isn't a hit.</p>
+      <p class="hint">Press <b>Find hits</b> once. Then <kbd>N</kbd> jumps to the next likely hit: step with <kbd>,</kbd> <kbd>.</kbd> to the frame where racket meets shuttle and click the shot, or type your own name for it in the list. <kbd>X</kbd> skips a sound that isn't a hit.</p>
+      <p class="hint">Say who serves once: each later hit is the other side's. Click a hitter to flip it; the hits after it that you have not flipped follow. Cross, backhand and jump are each not said, yes or no: click to cycle them. A typed name with the word sets it to yes.</p>
+      <div class="row segmented" id="server-pick"><span class="muted">Serves</span><button class="btn" data-server="near">Near</button><button class="btn" data-server="far">Far</button></div>
       <div class="row"><button id="find-hits" class="btn primary">Find hits from audio</button><span id="hit-counts" class="muted"></span></div>
       <div class="row"><button id="next-hit" class="btn">Next hit <kbd>N</kbd></button><button id="skip-hit" class="btn ghost">Not a hit <kbd>X</kbd></button><button id="mark-hit" class="btn ghost">Hit here <kbd>C</kbd></button></div>
       <div id="shot-buttons" class="shots"></div>
@@ -155,9 +166,9 @@
 
     <section data-panel="rallies">
       <h2>Rallies</h2>
-      <p class="hint">Rallies are suggested from the pauses between hits. Check each one and choose who won it (as seen from the camera).</p>
+      <p class="hint">Rallies are suggested from the pauses between hits. For each, say the hit it ended on, how (in, out, into the net, or not seen) and why, where it turned if it did, and any notes. The winner follows from the end and who hit it.</p>
       <div class="row"><button id="suggest-rallies" class="btn primary">Suggest rallies</button><button id="rally-here" class="btn ghost">Start / end here <kbd>R</kbd></button></div>
-      <ul id="rallies" class="list"></ul>
+      <div id="rallies"></div>
     </section>
 
     <section data-panel="body">
@@ -185,10 +196,10 @@
         <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Slower / faster</dd>
         <dt><kbd>P</kbd> <kbd>A</kbd></dt><dd>Court: propose / accept points</dd>
         <dt><kbd>N</kbd> <kbd>X</kbd> <kbd>C</kbd></dt><dd>Hits: next / not a hit / hit here</dd>
-        <dt><kbd>1</kbd>&ndash;<kbd>9</kbd> <kbd>0</kbd></dt><dd>Hits: shot type (see buttons)</dd>
+        <dt><kbd>1</kbd>&ndash;<kbd>9</kbd> <kbd>0</kbd></dt><dd>Hits: name the shot (see buttons)</dd>
+        <dt><kbd>Enter</kbd></dt><dd>Hits: done typing a name</dd>
         <dt><kbd>Del</kbd></dt><dd>Hits: delete the selected hit</dd>
         <dt><kbd>R</kbd></dt><dd>Start / end a rally here</dd>
-        <dt><kbd>N</kbd> <kbd>F</kbd> <kbd>U</kbd></dt><dd>Rallies: near / far / unclear won</dd>
         <dt><kbd>B</kbd> <kbd>Enter</kbd> <kbd>H</kbd></dt><dd>Body: next frame / confirm / skip joint when placing by hand</dd>
         <dt><kbd>N</kbd> <kbd>H</kbd> <kbd>Del</kbd></dt><dd>Shuttle: next frame / can't see it / clear this frame</dd>
       </dl>
@@ -212,6 +223,8 @@
 
   const SHOT_COLORS = { serve: "#a78bfa", clear: "#60a5fa", drop: "#34d399", net: "#2dd4bf", lift: "#38bdf8", drive: "#fbbf24", push: "#f472b6", smash: "#f87171", block: "#c084fc", other: "#94a3b8" };
   const SHOT_KEY = label => (label === "other" ? "0" : String(C.SHOT_LABELS.indexOf(label) + 1));
+  const shotColor = name => SHOT_COLORS[C.labelsFor(name)[0] ?? "other"];
+  const HOW_CHOICES = [["in", "in"], ["out", "out"], ["net", "into the net"], [null, "not seen"]];
   const CORNERS = ["back0_sl", "back0_sr", "back1_sr", "back1_sl"];
   const POSE_SCRIPTS = [
     "https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core@4.22.0/dist/tf-core.min.js",
@@ -237,6 +250,7 @@
   let detection = 0; // id of the latest pose detection; results from older requests are dropped
   let hoverName = null; // court point under the cursor: only it and the selected point are labelled
   let detectHandle = null;
+  let savedClip = null; // the clip whose labels were saved here: the analysis command is shown for it
 
   // ---------- basics ----------
   const fps = () => {
@@ -463,7 +477,7 @@
     });
     state.contacts.forEach((contact, i) => {
       const cx = Math.round(x(contact.timeMs));
-      tctx.fillStyle = SHOT_COLORS[contact.label];
+      tctx.fillStyle = shotColor(contact.name);
       tctx.fillRect(cx - 1, 16, i === selectedContact ? 4 : 3, height - 22);
       if (state.poses[String(contact.timeMs)]) {
         tctx.beginPath();
@@ -491,7 +505,7 @@
     const done = {
       court: Object.keys(state.keypoints).length >= 6,
       hits: contacts > 0 && !state.hitSuggestions.some(s => s.status === "pending"),
-      rallies: state.rallies.length > 0 && state.rallies.every(r => r.endMs !== null && r.winner !== "unknown"),
+      rallies: state.rallies.length > 0 && state.rallies.every(r => r.endMs !== null && r.confirmed !== false && r.end !== null),
       body: contacts > 0 && posesDone === contacts,
       shuttle: shuttleFrames.length > 0 && shuttleDone === shuttleFrames.length,
     };
@@ -520,19 +534,47 @@
         return `<li><span class="grow">${safe}</span><span class="chip">${source}</span><button class="x" data-remove-kp="${safe}" title="Remove">&times;</button></li>`;
       })
       .join("");
+    $("analysis-command").innerHTML = savedClip
+      ? `Run the analysis from <b>worker/</b>; it can run while you tag the hits:<code>${C.escapeHtml(analysisCommand(savedClip))}</code>`
+      : "When the court is done, <b>Save labels</b>: the command that runs the analysis on this clip then shows here.";
+  }
+
+  function analysisCommand(clip) {
+    const videoName = videoFile ? videoFile.name : `${clip}.mp4`;
+    return `python analyse_rally.py "Clips/${videoName}" --golden "Clips/${clip}.labels.json" --out "Clips/${clip}.analysis.json"`;
+  }
+
+  /** The second line of a hit: what its name counts as, its marks and where it came from. */
+  function hitDetails(contact, index) {
+    const labels = C.labelsFor(contact.name);
+    const counts = !contact.name.trim() ? "no name" : labels.length ? `counts as ${labels.join(" or ")}` : "not scored";
+    const marks = C.MARKS.map(mark => {
+      const value = contact.marks[mark];
+      const look = value === true ? "primary" : value === false ? "ghost mark-no" : "ghost";
+      return `<button class="btn small ${look}" data-mark="${index}" data-which="${mark}" title="Not said, yes or no: click to cycle">${mark} ${value === null ? "?" : value ? "yes" : "no"}</button>`;
+    }).join("");
+    return `<span class="chip">${counts}</span>${marks}<span class="chip" title="Where the hit came from">${contact.source}</span>`;
   }
 
   function renderHits() {
     const pending = state.hitSuggestions.filter(s => s.status === "pending").length;
     $("hit-counts").textContent = state.hitSuggestions.length ? `${pending} left to check` : "";
-    $("contacts").innerHTML = state.contacts.map((contact, index) => {
-      const options = C.SHOT_LABELS.map(l => `<option${l === contact.label ? " selected" : ""}>${l}</option>`).join("");
-      return `<tr data-index="${index}" class="${index === selectedContact ? "selected" : ""}">` +
-        `<td><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${SHOT_COLORS[contact.label]}"></i></td>` +
-        `<td class="grow">${(contact.timeMs / 1000).toFixed(2)} s</td>` +
-        `<td><select data-label="${index}">${options}</select></td>` +
-        `<td><button class="x" data-remove="${index}" title="Delete">&times;</button></td></tr>`;
-    }).join("");
+    document.querySelectorAll("#server-pick button").forEach(b => b.classList.toggle("on", b.dataset.server === state.server));
+    $("contacts").innerHTML = state.contacts.map((contact, index) =>
+      `<tr data-index="${index}" class="${index === selectedContact ? "selected" : ""}">` +
+      `<td><i data-dot style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${shotColor(contact.name)}"></i></td>` +
+      `<td>${(contact.timeMs / 1000).toFixed(2)} s</td>` +
+      `<td><button class="btn small ghost" data-hitter="${index}" title="${contact.hitterSet ? "Set by hand. " : ""}Who hit it: click to flip">${contact.hitter}</button></td>` +
+      `<td class="grow"><input data-name="${index}" value="${C.escapeHtml(contact.name)}" placeholder="name the shot" autocomplete="off"></td>` +
+      `<td><button class="x" data-remove="${index}" title="Delete">&times;</button></td>` +
+      `<td class="sub">${hitDetails(contact, index)}</td></tr>`).join("");
+  }
+
+  /** The hits a rally's end and turn can be: those inside it (and any already chosen), else all. */
+  function hitsIn(rally) {
+    const chosen = [rally.end ? rally.end.timeMs : null, rally.turn];
+    const inside = state.contacts.filter(c => (c.timeMs >= rally.startMs && c.timeMs <= (rally.endMs ?? Infinity)) || chosen.includes(c.timeMs));
+    return inside.length ? inside : state.contacts;
   }
 
   function renderRallies() {
@@ -540,13 +582,24 @@
     $("rallies").innerHTML = state.rallies.map((rally, index) => {
       const unchecked = rally.confirmed === false;
       const end = rally.endMs === null ? "open" : `${(rally.endMs / 1000).toFixed(1)} s`;
-      const winner = w => `<button class="btn small ${!unchecked && rally.winner === w ? "primary" : "ghost"}" data-winner="${index}" data-value="${w}">${w === "unknown" ? "?" : w}</button>`;
-      return `<li style="${index === current ? "background:rgba(183,250,89,.08)" : ""}">` +
-        `<span class="grow" data-seek="${Number(rally.startMs)}" style="cursor:pointer">Rally ${index + 1} · ${(Number(rally.startMs) / 1000).toFixed(1)}–${end}` +
+      const hits = hitsIn(rally);
+      const option = (value, text, selected) => `<option value="${value}"${selected ? " selected" : ""}>${text}</option>`;
+      const hitOptions = selectedMs => hits.map(c => option(c.timeMs, `${(c.timeMs / 1000).toFixed(2)} s · ${c.hitter} · ${C.escapeHtml(c.name || "no name")}`, c.timeMs === selectedMs)).join("");
+      const choice = (kind, value, text, on) => `<button class="btn small ${on ? "primary" : "ghost"}" data-${kind}="${index}" data-value="${value ?? ""}">${text}</button>`;
+      const how = rally.end ? rally.end.how : undefined;
+      const reasons = how ? C.REASONS[how] : [];
+      return `<div class="rally" style="${index === current ? "background:rgba(183,250,89,.08)" : ""}">` +
+        `<div class="row" style="margin:0"><span class="grow" data-seek="${Number(rally.startMs)}" style="cursor:pointer">Rally ${index + 1} · ${(Number(rally.startMs) / 1000).toFixed(1)}–${end}` +
         `${unchecked ? ' <span class="chip">check</span>' : ""}</span>` +
         `<button class="btn small ghost" data-bound="start" data-rally="${index}" title="Start this rally at the current frame">start</button>` +
         `<button class="btn small ghost" data-bound="end" data-rally="${index}" title="End this rally at the current frame">end</button>` +
-        `${winner("near")}${winner("far")}${winner("unknown")}<button class="x" data-remove-rally="${index}" title="Delete">&times;</button></li>`;
+        `<button class="x" data-remove-rally="${index}" title="Delete">&times;</button></div>` +
+        `<div class="sub"><span>Ended on</span><select data-end-hit="${index}">${option("", "not said", !rally.end)}${hitOptions(rally.end ? rally.end.timeMs : null)}</select></div>` +
+        `<div class="sub"><span>How</span>${HOW_CHOICES.map(([value, text]) => choice("how", value, text, how === value)).join("")}</div>` +
+        `<div class="sub"><span>Why</span>${reasons.length ? [...reasons, null].map(r => choice("reason", r, r ?? "not sure", rally.reason === r)).join("") : '<span class="muted">once how it ended is seen</span>'}</div>` +
+        `<div class="sub"><span>Turned</span><select data-turn="${index}">${option("", "not said", rally.turn === null)}${option("none", "no turn", rally.turn === "none")}${hitOptions(rally.turn)}</select></div>` +
+        `<div class="sub"><span>Notes</span><input data-notes="${index}" value="${C.escapeHtml(rally.notes)}" placeholder="anything else" autocomplete="off"></div>` +
+        `<div class="sub"><span>Winner</span><span class="chip ${rally.winner === "unknown" ? "" : "ok"}">${rally.winner}</span></div></div>`;
     }).join("");
   }
 
@@ -554,7 +607,7 @@
     document.querySelectorAll("#player-pick button").forEach(b => b.classList.toggle("on", b.dataset.player === state.selectedPlayer));
     $("pose-list").innerHTML = state.contacts.map(contact => {
       const done = Boolean(state.poses[String(contact.timeMs)]);
-      return `<li data-pose="${contact.timeMs}" style="cursor:pointer"><span class="grow">${(contact.timeMs / 1000).toFixed(2)} s · ${contact.label}</span>` +
+      return `<li data-pose="${contact.timeMs}" style="cursor:pointer"><span class="grow">${(contact.timeMs / 1000).toFixed(2)} s · ${C.escapeHtml(contact.name || "no name")}</span>` +
         `<span class="chip ${done ? "ok" : ""}">${done ? "done" : "to do"}</span></li>`;
     }).join("");
     if (pose && pose.manualNext !== undefined && pose.manualNext < C.COCO_JOINTS.length) {
@@ -562,11 +615,12 @@
     }
   }
 
-  function render() {
+  /** Redraw everything; `keep` names a panel being typed in, which must not be rebuilt under the cursor. */
+  function render(keep = null) {
     renderSteps();
     renderCourt();
-    renderHits();
-    renderRallies();
+    if (keep !== "hits") renderHits();
+    if (keep !== "rallies") renderRallies();
     renderBody();
     drawOverlay();
     drawTimeline();
@@ -656,13 +710,13 @@
       nextHit();
       return;
     }
-    // A selected hit is relabelled even if the playhead has moved off it; new hits come from C
+    // A selected hit is renamed even if the playhead has moved off it; new hits come from C
     // (or a suggestion), or from a shot key when nothing is selected.
     if (selectedContact >= 0 && state.contacts[selectedContact]) {
-      C.setLabel(state, selectedContact, shot);
+      C.setName(state, selectedContact, shot);
     } else {
       const at = C.nearestContactIndex(state, currentMs(), 20);
-      if (at >= 0) C.setLabel(state, at, shot);
+      if (at >= 0) C.setName(state, at, shot);
       selectedContact = at >= 0 ? at : C.addContact(state, currentMs(), shot);
     }
     render();
@@ -678,10 +732,6 @@
     if (state.rallies.some(rally => rally.endMs === null)) C.endRally(state, currentMs());
     else C.startRally(state, currentMs());
     render();
-  }
-
-  function rallyAtPlayhead() {
-    return C.rallyIndexAt(state, currentMs());
   }
 
   // ---------- body ----------
@@ -991,38 +1041,91 @@
   $("next-hit").addEventListener("click", nextHit);
   $("skip-hit").addEventListener("click", skipHit);
   $("mark-hit").addEventListener("click", () => { video.pause(); selectedContact = C.addContact(state, currentMs()); render(); });
-  $("contacts").addEventListener("click", event => {
-    const remove = event.target.dataset.remove;
-    if (remove !== undefined) { C.removeContact(state, Number(remove)); selectedContact = -1; render(); return; }
-    if (event.target.dataset.label !== undefined) return;
-    const row = event.target.closest("tr[data-index]");
-    if (row) { selectedContact = Number(row.dataset.index); activeSuggestion = -1; seekToMs(state.contacts[selectedContact].timeMs); render(); }
+  $("server-pick").addEventListener("click", event => {
+    const server = event.target.closest("[data-server]")?.dataset.server;
+    if (server) { C.setServer(state, server); render(); }
   });
-  $("contacts").addEventListener("change", event => {
-    const index = event.target.dataset.label;
-    if (index !== undefined) { C.setLabel(state, Number(index), event.target.value); render(); }
+  $("contacts").addEventListener("click", event => {
+    const target = event.target.closest("button, input, tr[data-index]");
+    const data = target ? target.dataset : {};
+    if (data.remove !== undefined) { C.removeContact(state, Number(data.remove)); selectedContact = -1; }
+    else if (data.hitter !== undefined) C.setHitter(state, Number(data.hitter), state.contacts[Number(data.hitter)].hitter === "near" ? "far" : "near");
+    else if (data.mark !== undefined) C.cycleMark(state, Number(data.mark), data.which);
+    else if (data.index !== undefined) { selectedContact = Number(data.index); activeSuggestion = -1; seekToMs(state.contacts[selectedContact].timeMs); }
+    else return;
+    render();
+  });
+  // Typing a name selects its hit and shows its frame without rebuilding the list being typed in.
+  $("contacts").addEventListener("focusin", event => {
+    const index = event.target.dataset.name;
+    if (index === undefined) return;
+    selectedContact = Number(index);
+    activeSuggestion = -1;
+    seekToMs(state.contacts[selectedContact].timeMs);
+    document.querySelectorAll("#contacts tr").forEach(row => row.classList.toggle("selected", Number(row.dataset.index) === selectedContact));
+    drawTimeline();
+  });
+  $("contacts").addEventListener("input", event => {
+    const index = event.target.dataset.name;
+    if (index === undefined) return;
+    const contact = state.contacts[Number(index)];
+    C.setName(state, Number(index), event.target.value);
+    const row = event.target.closest("tr");
+    row.querySelector(".sub").innerHTML = hitDetails(contact, Number(index));
+    row.querySelector("[data-dot]").style.background = shotColor(contact.name);
+    render("hits");
+  });
+  $("contacts").addEventListener("keydown", event => {
+    if (event.key === "Enter" && event.target.dataset.name !== undefined) event.target.blur();
   });
 
   $("suggest-rallies").addEventListener("click", () => {
     const added = C.applyRallySuggestions(state, durationMs());
-    say(added ? `Suggested ${added} rallies. Check each and choose the winner.` : (state.contacts.length ? "No new rallies to suggest." : "Label hits first (step 2)."), !added && !state.contacts.length);
+    say(added ? `Suggested ${added} rallies. Check each and say how it ended.` : (state.contacts.length ? "No new rallies to suggest." : "Label hits first (step 2)."), !added && !state.contacts.length);
     render();
   });
   $("rally-here").addEventListener("click", () => { try { toggleRally(); } catch (error) { say(error.message, true); } });
   $("rallies").addEventListener("click", event => {
-    const target = event.target;
-    if (target.dataset.winner !== undefined) { C.setRallyWinner(state, Number(target.dataset.winner), target.dataset.value); render(); }
-    else if (target.dataset.bound !== undefined) {
-      const index = Number(target.dataset.rally);
-      const rally = state.rallies[index];
-      try {
-        if (target.dataset.bound === "start") C.setRallyBounds(state, index, currentMs(), rally.endMs ?? currentMs() + 1000);
+    const target = event.target.closest("button, [data-seek]");
+    const data = target ? target.dataset : {};
+    if (data.seek !== undefined) { seekToMs(Number(data.seek)); return; }
+    try {
+      if (data.how !== undefined) {
+        // How it ended, on the hit chosen, or by default the rally's last hit.
+        const index = Number(data.how);
+        const rally = state.rallies[index];
+        const hits = hitsIn(rally);
+        if (!rally.end && !hits.length) throw new Error("Tag the rally's hits first: a rally ends on a hit.");
+        C.setRallyEnd(state, index, rally.end ? rally.end.timeMs : hits[hits.length - 1].timeMs, data.value || null);
+      } else if (data.reason !== undefined) C.setReason(state, Number(data.reason), data.value || null);
+      else if (data.bound !== undefined) {
+        const index = Number(data.rally);
+        const rally = state.rallies[index];
+        if (data.bound === "start") C.setRallyBounds(state, index, currentMs(), rally.endMs ?? currentMs() + 1000);
         else C.setRallyBounds(state, index, rally.startMs, currentMs());
-      } catch (error) { say(error.message, true); }
-      render();
-    }
-    else if (target.dataset.removeRally !== undefined) { state.rallies.splice(Number(target.dataset.removeRally), 1); render(); }
-    else if (target.dataset.seek !== undefined) seekToMs(Number(target.dataset.seek));
+      } else if (data.removeRally !== undefined) state.rallies.splice(Number(data.removeRally), 1);
+      else return;
+    } catch (error) { say(error.message, true); }
+    render();
+  });
+  $("rallies").addEventListener("change", event => {
+    const data = event.target.dataset;
+    const value = event.target.value;
+    try {
+      if (data.endHit !== undefined) {
+        const index = Number(data.endHit);
+        const rally = state.rallies[index];
+        C.setRallyEnd(state, index, value === "" ? null : Number(value), value === "" || !rally.end ? null : rally.end.how);
+      } else if (data.turn !== undefined) C.setTurn(state, Number(data.turn), value === "" ? null : value === "none" ? "none" : Number(value));
+      else return;
+    } catch (error) { say(error.message, true); }
+    render();
+  });
+  $("rallies").addEventListener("input", event => {
+    const index = event.target.dataset.notes;
+    if (index === undefined) return;
+    C.setNotes(state, Number(index), event.target.value);
+    render("rallies");
   });
 
   $("player-pick").addEventListener("click", event => {
@@ -1154,26 +1257,16 @@
     event.target.value = "";
   });
 
-  $("result-file").addEventListener("change", async event => {
-    const file = event.target.files[0];
-    if (!file) return;
-    try {
-      const added = C.importWorkerResult(state, JSON.parse(await file.text()));
-      selectedContact = -1;
-      activeSuggestion = -1;
-      say(`Imported ${added} hit(s) from the worker result — check each one before saving.`);
-      render();
-    } catch (error) { say(`Could not read the worker result: ${error.message}`, true); }
-    event.target.value = "";
-  });
-
   $("save").addEventListener("click", () => {
     const clipId = $("clip-id").value.trim();
     if (!clipId) { say("Enter a clip ID first.", true); return; }
     persist();
     const { doc, warnings } = C.buildGolden(state);
-    download(`${clipId}.json`, JSON.stringify(doc, null, 2));
-    say(warnings.length ? `Saved ${clipId}.json with ${warnings.length} thing(s) still to finish — see below.` : `Saved ${clipId}.json`);
+    const name = `${clipId}.labels.json`;
+    download(name, JSON.stringify(doc, null, 2));
+    savedClip = clipId;
+    say(warnings.length ? `Saved ${name} with ${warnings.length} thing(s) still to finish — see below.` : `Saved ${name}`);
+    render();
   });
 
   $("clip-id").addEventListener("change", persist);
@@ -1202,12 +1295,6 @@
       else if (step === "hits" && lower === "c") { video.pause(); selectedContact = C.addContact(state, currentMs()); render(); }
       else if (step === "hits" && /^[0-9]$/.test(key)) labelShot(key === "0" ? "other" : C.SHOT_LABELS[Number(key) - 1]);
       else if (step === "hits" && (key === "Delete" || key === "Backspace") && selectedContact >= 0) { C.removeContact(state, selectedContact); selectedContact = -1; render(); }
-      else if (step === "rallies" && ["n", "f", "u"].includes(lower)) {
-        const index = rallyAtPlayhead();
-        if (index < 0) throw new Error("No rally starts before this frame: go to a rally first.");
-        C.setRallyWinner(state, index, { n: "near", f: "far", u: "unknown" }[lower]);
-        render();
-      }
       else if (step === "body" && lower === "b") nextPose();
       else if (step === "body" && key === "Enter") confirmPose();
       else if (step === "body" && lower === "h" && pose && pose.manualNext !== undefined) advanceManual();

@@ -22,6 +22,16 @@ function freshState() {
   return core.emptyState("clip-001", 60, [1920, 1080]);
 }
 
+const NO_MARKS = { cross: null, backhand: null, jump: null };
+const hitters = (state: any) => state.contacts.map((c: any) => c.hitter);
+
+/** Python's validate_golden on each document, in one call. */
+function pythonErrors(docs: any[]): string[][] {
+  return JSON.parse(
+    runPython("import json,sys; from evaluation.golden import validate_golden; print(json.dumps([validate_golden(d) for d in json.load(sys.stdin)]))", JSON.stringify(docs)),
+  );
+}
+
 describe("labeller core: sources of truth", () => {
   it("uses the Python court model's keypoint names in the same order", () => {
     const names = JSON.parse(runPython("import json; from geometry.court_model import KEYPOINTS; print(json.dumps(list(KEYPOINTS)))"));
@@ -32,26 +42,84 @@ describe("labeller core: sources of truth", () => {
     const labels = JSON.parse(runPython("import json; from evaluation.golden import GOLDEN_SHOT_LABELS; print(json.dumps(list(GOLDEN_SHOT_LABELS)))"));
     expect(core.SHOT_LABELS).toEqual(labels);
   });
+
+  it("uses the Python marks, sources, ways a rally ends, reasons, checked fields and outcomes", () => {
+    const python = JSON.parse(
+      runPython("import json; from evaluation.golden import MARKS, SOURCES, HOWS, REASONS, FIELDS, OUTCOMES; print(json.dumps([MARKS, SOURCES, HOWS, REASONS, FIELDS, OUTCOMES]))"),
+    );
+    expect([core.MARKS, core.SOURCES, core.HOWS, core.REASONS, core.FIELDS, core.OUTCOMES]).toEqual(python);
+  });
+
+  it("labelsFor agrees with Python", () => {
+    const names = ["serve", "cross push/lift", "lift/push", "backhand cut off cross", "jump out stop drop", "cross flat slice/drop", "net from low", "long net", "backhand save clear", "half dive block", "punch clear", "waved at the crowd", "", "jump out stop drop: into the net", "  Smash (late)"];
+    const python = JSON.parse(runPython("import json,sys; from evaluation.golden import labels_for; print(json.dumps([labels_for(n) for n in json.load(sys.stdin)]))", JSON.stringify(names)));
+    expect(names.map((name: string) => core.labelsFor(name))).toEqual(python);
+  });
 });
 
 describe("labeller core: contacts", () => {
-  it("keeps contacts sorted, defaults the label to other, and merges taps within 20 ms", () => {
+  it("keeps contacts sorted, starts each unnamed, and merges taps within 20 ms", () => {
     const state = freshState();
     expect(core.addContact(state, 2000)).toBe(0);
     expect(core.addContact(state, 1000)).toBe(0);
     expect(state.contacts.map((c: any) => c.timeMs)).toEqual([1000, 2000]);
     expect(core.addContact(state, 1010)).toBe(0);
     expect(state.contacts).toHaveLength(2);
-    expect(state.contacts[0].label).toBe("other");
+    expect(state.contacts[0]).toEqual({ timeMs: 1000, hitter: "near", hitterSet: false, name: "", marks: NO_MARKS, source: "added" });
   });
 
-  it("rejects unknown labels and missing contacts", () => {
+  it("alternates hitters from the server and re-alternates after a hand-set one", () => {
+    const state = freshState();
+    expect(state.server).toBe("near");
+    core.setServer(state, "far");
+    [1000, 2000, 3000].forEach(t => core.addContact(state, t));
+    expect(hitters(state)).toEqual(["far", "near", "far"]);
+    core.setHitter(state, 1, "far");
+    expect(hitters(state)).toEqual(["far", "far", "near"]);
+    core.addContact(state, 2500);
+    expect(hitters(state)).toEqual(["far", "far", "near", "far"]);
+    expect(() => core.setHitter(state, 0, "umpire")).toThrow(/near or far/);
+    expect(() => core.setServer(state, "left")).toThrow(/near or far/);
+  });
+
+  it("the first hit is the serve: setting its hitter sets who serves", () => {
+    const state = freshState();
+    [1000, 2000].forEach(t => core.addContact(state, t));
+    core.setHitter(state, 0, "far");
+    expect(state.server).toBe("far");
+    expect(hitters(state)).toEqual(["far", "near"]);
+    expect(state.contacts[0].hitterSet).toBe(false);
+  });
+
+  it("sets marks from the typed name but not from words inside other words", () => {
     const state = freshState();
     core.addContact(state, 1000);
-    expect(() => core.setLabel(state, 0, "bogus")).toThrow("Unknown shot label");
-    expect(() => core.setLabel(state, 5, "clear")).toThrow("No contact");
-    core.setLabel(state, 0, "smash");
-    expect(state.contacts[0].label).toBe("smash");
+    core.setName(state, 0, "jump out smash from left foot");
+    expect(state.contacts[0].marks).toEqual({ cross: null, backhand: null, jump: true });
+    core.setName(state, 0, "across the net");
+    expect(state.contacts[0].name).toBe("across the net");
+    expect(state.contacts[0].marks).toEqual({ cross: null, backhand: null, jump: true });
+    core.setName(state, 0, "cros net");
+    expect(state.contacts[0].marks.cross).toBe(true);
+    expect([1, 2, 3].map(() => (core.cycleMark(state, 0, "backhand"), state.contacts[0].marks.backhand))).toEqual([true, false, null]);
+    expect(() => core.cycleMark(state, 0, "spin")).toThrow(/mark/);
+    expect(() => core.setName(state, 5, "clear")).toThrow("No contact");
+    core.addContact(state, 2000, "backhand clear");
+    expect(state.contacts[1].marks.backhand).toBe(true);
+  });
+
+  it("deleting the hit a rally ended or turned on clears that", () => {
+    const state = freshState();
+    [1000, 2000].forEach(t => core.addContact(state, t));
+    core.startRally(state, 500);
+    core.endRally(state, 3000);
+    core.setRallyEnd(state, 0, 2000, "in");
+    core.setReason(state, 0, "winner");
+    core.setTurn(state, 0, 1000);
+    core.removeContact(state, 1);
+    expect(state.rallies[0]).toMatchObject({ end: null, reason: null, winner: "unknown", turn: 1000 });
+    core.removeContact(state, 0);
+    expect(state.rallies[0].turn).toBeNull();
   });
 
   it("removes contacts and finds the nearest one within a tolerance", () => {
@@ -66,19 +134,39 @@ describe("labeller core: contacts", () => {
 });
 
 describe("labeller core: rallies", () => {
-  it("ends the open rally after its start and applies the winner to the latest rally", () => {
+  it("ends the open rally after its start, with nothing said yet about how it ended", () => {
     const state = freshState();
     core.startRally(state, 1000);
     expect(() => core.endRally(state, 1000)).toThrow("after it starts");
     core.endRally(state, 4000);
-    core.setWinner(state, "near");
-    core.startRally(state, 6000);
-    core.endRally(state, 9000);
-    core.setWinner(state, "far");
-    expect(state.rallies).toEqual([
-      { startMs: 1000, endMs: 4000, winner: "near" },
-      { startMs: 6000, endMs: 9000, winner: "far" },
-    ]);
+    expect(state.rallies).toEqual([{ startMs: 1000, endMs: 4000, winner: "unknown", end: null, reason: null, turn: null, notes: "" }]);
+  });
+
+  it("refuses a reason that does not fit how the rally ended, and derives the winner", () => {
+    const state = freshState();
+    core.setServer(state, "far");
+    core.addContact(state, 1000, "serve");
+    core.startRally(state, 500);
+    core.endRally(state, 2000);
+    core.setRallyEnd(state, 0, 1000, "out");
+    expect(state.rallies[0].winner).toBe("near");
+    expect(() => core.setReason(state, 0, "winner")).toThrow(/out/);
+    core.setReason(state, 0, "forced");
+    expect(state.rallies[0].reason).toBe("forced");
+    core.setRallyEnd(state, 0, 1000, "in");
+    expect(state.rallies[0]).toMatchObject({ winner: "far", reason: null });
+    core.setHitter(state, 0, "near");
+    expect(state.rallies[0].winner).toBe("near");
+    core.setRallyEnd(state, 0, 1000, null);
+    expect(state.rallies[0]).toMatchObject({ end: { timeMs: 1000, how: null }, winner: "unknown" });
+    expect(() => core.setReason(state, 0, "forced")).toThrow(/not seen/);
+    expect(() => core.setRallyEnd(state, 0, 1500, "in")).toThrow(/hit/);
+    expect(() => core.setRallyEnd(state, 0, null, "in")).toThrow(/hit/);
+    expect(() => core.setRallyEnd(state, 0, 1000, "long")).toThrow(/how/);
+    expect(() => core.setTurn(state, 0, 1500)).toThrow(/turn/);
+    core.setTurn(state, 0, "none");
+    core.setNotes(state, 0, "slipped");
+    expect(state.rallies[0]).toMatchObject({ turn: "none", notes: "slipped" });
   });
 
   it("restarting an open rally moves its start instead of adding another", () => {
@@ -89,12 +177,11 @@ describe("labeller core: rallies", () => {
     expect(state.rallies[0].startMs).toBe(1500);
   });
 
-  it("rejects an end with no open rally, a bad winner, and a winner with no rally", () => {
+  it("rejects an end with no open rally and an ending set on no rally", () => {
     const state = freshState();
     expect(() => core.endRally(state, 100)).toThrow("No rally is open");
-    expect(() => core.setWinner(state, "near")).toThrow("No rally");
-    core.startRally(state, 100);
-    expect(() => core.setWinner(state, "left")).toThrow("Unknown winner");
+    expect(() => core.setRallyEnd(state, 0, null, null)).toThrow("No rally");
+    expect(() => core.setReason(state, 0, null)).toThrow("No rally");
   });
 
   it("leaves an open rally out of the export and says so", () => {
@@ -169,69 +256,68 @@ describe("labeller core: video time", () => {
   });
 });
 
-describe("labeller core: worker import and export", () => {
-  it("imports contacts, uses verified shot labels only, and never duplicates", () => {
-    const state = freshState();
-    core.addContact(state, 1005, "serve");
-    const result = {
-      events: [
-        { type: "contact", timeMs: 1000 },
-        { type: "contact", timeMs: 2000 },
-        { type: "contact", timeMs: 3000 },
-        { type: "split_step", timeMs: 1500 },
-      ],
-      shots: [
-        { timeMs: 2010, label: "clear", verified: true },
-        { timeMs: 3010, label: "smash", verified: false },
-      ],
-    };
-    expect(core.importWorkerResult(state, result)).toBe(2);
-    expect(state.contacts).toEqual([
-      { timeMs: 1005, label: "serve" },
-      { timeMs: 2000, label: "clear" },
-      { timeMs: 3000, label: "other" },
-    ]);
-  });
-
-  it("exports a golden document the Python validator accepts", () => {
+describe("labeller core: export and import", () => {
+  it("exports version 2 that the Python validator accepts", () => {
     const state = freshState();
     core.setKeypoint(state, "back1_sl", 612, 301.5, 1200);
     core.setKeypoint(state, "post_left_top", 400, 200, 1200);
     core.addContact(state, 1200, "serve");
-    core.addContact(state, 2100, "clear");
+    core.addContact(state, 2100, "cross drop");
+    core.addContact(state, 2900, "smash");
     core.startRally(state, 800);
     core.endRally(state, 4300);
-    core.setWinner(state, "near");
+    core.setRallyEnd(state, 0, 2900, "in");
+    core.setReason(state, 0, "winner");
+    core.setTurn(state, 0, 2100);
     const { doc, warnings } = core.buildGolden(state);
     expect(warnings).toEqual([]);
-    expect(doc.schemaVersion).toBe(1);
-    expect(doc.shots).toEqual([
-      { timeMs: 1200, label: "serve", landing: null },
-      { timeMs: 2100, label: "clear", landing: null },
-    ]);
-    const errors = JSON.parse(
-      runPython("import json,sys; from evaluation.golden import validate_golden; print(json.dumps(validate_golden(json.load(sys.stdin))))", JSON.stringify(doc)),
-    );
-    expect(errors).toEqual([]);
+    expect(doc.schemaVersion).toBe(2);
+    expect(doc.shots[1]).toEqual({ timeMs: 2100, hitter: "far", name: "cross drop", marks: { cross: true, backhand: null, jump: null }, source: "added", landing: null });
+    expect(doc.shots.some((shot: any) => "label" in shot)).toBe(false);
+    expect(doc.rallies).toEqual([{ startMs: 800, endMs: 4300, winner: "near", end: { timeMs: 2900, how: "in" }, reason: "winner", turn: 2100, notes: "" }]);
+    expect(pythonErrors([doc])).toEqual([[]]);
   });
 
-  it("round-trips through the golden format", () => {
+  it("round-trips version 2 and reads version 1", () => {
     const state = freshState();
     core.setKeypoint(state, "back0_sr", 1310, 298);
-    core.addContact(state, 1200, "drop");
-    core.addContact(state, 2100, "net");
+    core.setServer(state, "far");
+    core.addContact(state, 1200, "serve");
+    core.addContact(state, 2100, "backhand net");
+    core.addContact(state, 3000, "lift");
+    core.setHitter(state, 1, "far");
+    core.cycleMark(state, 2, "jump");
+    core.cycleMark(state, 2, "jump");
     core.startRally(state, 800);
     core.endRally(state, 4300);
-    core.setWinner(state, "far");
-    const { doc } = core.buildGolden(state);
-    expect(core.stateFromGolden(doc)).toEqual(state);
+    core.setRallyEnd(state, 0, 3000, "net");
+    core.setReason(state, 0, "unforced");
+    core.setTurn(state, 0, "none");
+    core.setNotes(state, 0, "tired");
+    const loaded = core.stateFromGolden(core.buildGolden(state).doc);
+    expect(loaded.contacts).toEqual(state.contacts);
+    expect(loaded.rallies).toEqual(state.rallies);
+    expect(loaded.server).toBe("far");
+    expect(loaded.keypoints).toEqual(state.keypoints);
+    const v1 = {
+      schemaVersion: 1, clipId: "c", sourceFps: 30, imageSize: [1920, 1080], courtKeypoints: [],
+      contacts: [{ timeMs: 500 }, { timeMs: 900 }],
+      shots: [{ timeMs: 500, label: "drop", landing: null }, { timeMs: 900, label: "other", landing: null }],
+      rallies: [{ startMs: 0, endMs: 1500, winner: "far" }],
+    };
+    const old = core.stateFromGolden(v1);
+    expect(old.contacts).toEqual([
+      { timeMs: 500, hitter: "near", hitterSet: false, name: "drop", marks: NO_MARKS, source: "added" },
+      { timeMs: 900, hitter: "far", hitterSet: false, name: "", marks: NO_MARKS, source: "added" },
+    ]);
+    expect(old.rallies).toEqual([{ startMs: 0, endMs: 1500, winner: "far", end: null, reason: null, turn: null, notes: "" }]);
   });
 
-  it("warns about contacts still labelled other", () => {
+  it("warns about hits with no name", () => {
     const state = freshState();
     core.addContact(state, 1000);
     const { warnings } = core.buildGolden(state);
-    expect(warnings.some((w: string) => w.includes('"other"'))).toBe(true);
+    expect(warnings.some((w: string) => w.includes("no name"))).toBe(true);
   });
 });
 
@@ -411,7 +497,7 @@ describe("labeller core: hits from audio", () => {
     core.setHitSuggestions(state, [{ timeMs: 2000, strength: 3 }, { timeMs: 3000, strength: 3 }, { timeMs: 4000, strength: 3 }]);
     expect(core.nextPendingSuggestion(state, -1)).toBe(0);
     const contact = core.acceptSuggestion(state, 0, 1967, "smash");
-    expect(state.contacts[contact]).toEqual({ timeMs: 1967, label: "smash" });
+    expect(state.contacts[contact]).toMatchObject({ timeMs: 1967, name: "smash", source: "sound" });
     core.dismissSuggestion(state, 1);
     expect(core.nextPendingSuggestion(state, 0)).toBe(2);
     expect(core.nextPendingSuggestion(state, 2)).toBe(-1);
@@ -421,23 +507,23 @@ describe("labeller core: hits from audio", () => {
 
 describe("labeller core: rally suggestions", () => {
   it("groups hits separated by long pauses into rallies", () => {
-    const contacts = [1000, 2000, 3100, 9000, 10000].map(timeMs => ({ timeMs, label: "other" }));
+    const contacts = [1000, 2000, 3100, 9000, 10000].map(timeMs => ({ timeMs }));
     expect(core.suggestRallies(contacts)).toEqual([
       { startMs: 400, endMs: 4600 },
       { startMs: 8400, endMs: 11500 },
     ]);
   });
 
-  it("adds suggested rallies that do not overlap ones already marked, and sets winners by index", () => {
+  it("adds suggested rallies that do not overlap ones already marked, and sets their ends by index", () => {
     const state = freshState();
     [1000, 2000, 9000, 10000].forEach(t => core.addContact(state, t, "clear"));
     core.startRally(state, 300);
     core.endRally(state, 3000);
     expect(core.applyRallySuggestions(state)).toBe(1);
     expect(state.rallies.map((r: any) => [r.startMs, r.endMs])).toEqual([[300, 3000], [8400, 11500]]);
-    core.setRallyWinner(state, 1, "far");
+    core.setRallyEnd(state, 1, 10000, "in");
     expect(state.rallies[1].winner).toBe("far");
-    expect(() => core.setRallyWinner(state, 5, "far")).toThrow("No rally");
+    expect(() => core.setRallyEnd(state, 5, 10000, "in")).toThrow("No rally");
   });
 });
 
@@ -508,6 +594,20 @@ describe("labeller core: body poses", () => {
     expect(state.poses).toEqual({});
     expect(state.hitSuggestions).toEqual([]);
     expect(state.selectedPlayer).toBeNull();
+  });
+
+  it("upgrades an old autosave", () => {
+    const state = core.normalizeState({
+      clipId: "c", fps: 60, imageSize: [1920, 1080], keypoints: {},
+      contacts: [{ timeMs: 1000, label: "other" }, { timeMs: 2000, label: "clear" }],
+      rallies: [{ startMs: 0, endMs: 3000, winner: "near" }],
+    });
+    expect(state.server).toBe("near");
+    expect(state.contacts).toEqual([
+      { timeMs: 1000, hitter: "near", hitterSet: false, name: "", marks: NO_MARKS, source: "added" },
+      { timeMs: 2000, hitter: "far", hitterSet: false, name: "clear", marks: NO_MARKS, source: "added" },
+    ]);
+    expect(state.rallies).toEqual([{ startMs: 0, endMs: 3000, winner: "near", end: null, reason: null, turn: null, notes: "" }]);
   });
 });
 
@@ -667,7 +767,7 @@ describe("review fixes: poses", () => {
 });
 
 describe("review fixes: rallies", () => {
-  it("keeps suggested rallies inside the clip and out of the export until a winner is chosen", () => {
+  it("keeps suggested rallies inside the clip and out of the export until how each ended is set", () => {
     const state = freshState();
     [1000, 2000, 9000, 9800].forEach(t => core.addContact(state, t, "clear"));
     core.applyRallySuggestions(state, 10500);
@@ -675,9 +775,9 @@ describe("review fixes: rallies", () => {
     let exported = core.buildGolden(state);
     expect(exported.doc.rallies).toEqual([]);
     expect(exported.warnings.some((w: string) => w.includes("not checked"))).toBe(true);
-    core.setRallyWinner(state, 0, "unknown");
+    core.setRallyEnd(state, 0, null, null);
     exported = core.buildGolden(state);
-    expect(exported.doc.rallies).toEqual([{ startMs: 400, endMs: 3500, winner: "unknown" }]);
+    expect(exported.doc.rallies).toEqual([{ startMs: 400, endMs: 3500, winner: "unknown", end: null, reason: null, turn: null, notes: "" }]);
   });
 
   it("edits a rally's start and end", () => {
@@ -775,6 +875,54 @@ describe("review fixes: loading and autosave", () => {
       );
       expect(core.validateGolden(doc).length > 0).toBe(pythonErrors.length > 0);
     }
+  });
+
+  it("validates version 2 like Python", () => {
+    const V2 = {
+      schemaVersion: 2, clipId: "Clip 11", sourceFps: 30, imageSize: [1920, 1080], courtKeypoints: [],
+      contacts: [{ timeMs: 1170 }, { timeMs: 1820 }],
+      shots: [
+        { timeMs: 1170, hitter: "far", name: "serve", marks: { cross: null, backhand: null, jump: null }, source: "sound", landing: null },
+        { timeMs: 1820, hitter: "near", name: "half dive block", marks: { cross: true, backhand: false, jump: null }, source: "added", landing: null },
+      ],
+      rallies: [{ startMs: 570, endMs: 3320, winner: "near", end: { timeMs: 1820, how: "in" }, reason: "winner", turn: null, notes: "" }],
+      checked: {
+        analysis: { file: "Clip 11.analysis.json", sha256: "0".repeat(64) },
+        listed: [{ field: "name", timeMs: 1820, mine: "half dive block", theirs: "net", outcome: "kept" }],
+        changes: [{ timeMs: 1820, field: "marks.cross", before: null, after: true, analysisSaid: "cross" }],
+      },
+    };
+    const changes = [
+      (d: any) => delete d.checked,
+      (d: any) => Object.assign(d.rallies[0], { end: null, reason: null, winner: "unknown", turn: "none" }),
+      (d: any) => (d.shots[0].name = 3),
+      (d: any) => delete d.shots[0].hitter,
+      (d: any) => (d.shots[0].marks.cross = 1),
+      (d: any) => delete d.shots[0].marks.jump,
+      (d: any) => (d.shots[0].source = "guess"),
+      (d: any) => (d.shots[0].timeMs = 1100),
+      (d: any) => (d.rallies[0].end.timeMs = 1500),
+      (d: any) => (d.rallies[0].end.how = "long"),
+      (d: any) => (d.rallies[0].reason = "forced"),
+      (d: any) => (d.rallies[0].winner = "far"),
+      (d: any) => (d.rallies[0].turn = 999),
+      (d: any) => (d.rallies[0].notes = 5),
+      (d: any) => (d.checked.analysis.sha256 = "abc"),
+      (d: any) => (d.checked.listed[0].outcome = "maybe"),
+      (d: any) => (d.checked.listed[0].field = "colour"),
+      (d: any) => (d.checked.changes[0].field = "colour"),
+      (d: any) => (d.checked.changes[0].timeMs = "soon"),
+      (d: any) => (d.checked = []),
+      (d: any) => (d.schemaVersion = 3),
+    ];
+    const docs = [V2, ...changes.map(change => {
+      const doc = structuredClone(V2);
+      change(doc);
+      return doc;
+    })];
+    const python = pythonErrors(docs);
+    expect(python.slice(0, 3).map(errors => errors.length)).toEqual([0, 0, 0]);
+    docs.forEach((doc, i) => expect([i, core.validateGolden(doc).length === 0]).toEqual([i, python[i].length === 0]));
   });
 
   it("escapes text before it is shown as HTML", () => {

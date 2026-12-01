@@ -12,8 +12,8 @@ singles rallies**, 10–60 s each, **≥ 60 fps**, covering:
 ## Files
 
 ```
-golden/<clipId>.json     hand labels (this schema)
-results/<clipId>.json    the worker's job output for the same clip
+golden/<clipId>.labels.json   hand labels (this schema)
+results/<clipId>.json         the worker's job output for the same clip
 ```
 
 Keep the source videos outside git (they are large and private); the labels and
@@ -33,26 +33,40 @@ across the top; each shows what to do next and how far you are.
    camera, `sl`/`sr` the left/right singles sidelines as you look at the court —
    the labeller refuses corners that are mirrored or have the ends swapped). **Propose the rest** draws every
    other line where the geometry says it must be; drag any point that is off and
-   **Accept**. A magnifier follows the cursor for precise clicks.
+   **Accept**. A magnifier follows the cursor for precise clicks. Then **Save
+   labels** and run the analysis from `worker/`; the Court panel shows the command
+   with the clip's name filled in, and it can run while you tag the hits:
+   `python analyse_rally.py "Clips/Clip 11.mp4" --golden "Clips/Clip 11.labels.json" --out "Clips/Clip 11.analysis.json"`.
+   The analysis reads only the court points from the file.
 2. **Hits** — **Find hits from audio** lists every racket "thwack". `N` jumps just
    before the next one (sound reaches the phone ~30 ms after the hit); step with
    `,` `.` to the frame where racket meets shuttle and click the shot (or press
    `1`–`9`, `0`). `X` skips a sound that isn't a hit (squeaks, a neighbouring
    court), `C` marks a hit the audio missed. Audio suggestions are a starting
    point, not the answer: watch each rally once at 0.5× and add any quiet hit
-   they missed.
-3. **Rallies** — **Suggest rallies** groups hits by the pauses between them; check
-   each one and choose who won (near / far / ?, as seen from the camera). `R`
-   starts or ends a rally by hand.
+   they missed. For each hit:
+   - **who hit it**: say who serves once, and each later hit is the other side's.
+     Click a hitter to flip it; the hits after it that you have not flipped follow.
+   - **its name**: a shot button or number key gives the plain name, or type your
+     own ("backhand cross lift"). The list shows which scored name it counts as,
+     or "not scored" (a "cut" may be a drop or a smash).
+   - **cross, backhand, jump**: each not said, yes or no; click to cycle. A typed
+     name with the word in it sets it to yes.
+   - **where it came from**: a sound hint accepted, or added by hand.
+3. **Rallies** — **Suggest rallies** groups hits by the pauses between them. For
+   each, say the hit it ended on (choosing how it ended picks the last hit if you
+   have not chosen one), how (in, out, into the net, or not seen), why (winner or
+   let in when in; forced or unforced when out or in the net; or not sure), the hit
+   where it turned if it did, and notes. The winner follows from the end and who
+   hit it. `R` starts or ends a rally by hand.
 4. **Body** — choose your player once. `B` goes to the next hit frame and fills in
    that player's skeleton; drag any joint that is off, right-click a joint you
    can't see (hidden), `Enter` to confirm. If nobody is detected, **Place joints
    by hand** asks for each joint in turn (`H` skips one).
 
-**Save labels** downloads `<clipId>.json`; work also autosaves in the browser, and
-**Load labels** resumes a saved file. **Load worker result** imports the worker's
-detected hits as a starting point. Shuttle landing points are left `null` in this
-version.
+**Save labels** downloads `<clipId>.labels.json`; work also autosaves in the
+browser, and **Load labels** resumes a saved file. Shuttle landing points are left
+`null` in this version.
 
 ## Labelling a clip
 
@@ -67,12 +81,21 @@ version.
    moves between frames and the evaluation solves one frame at a time.
 2. **Contacts** — the millisecond timestamp of every racket–shuttle contact,
    stepped frame by frame.
-3. **Shots** — for each contact: the stroke label (`serve clear drop net lift
-   drive push smash block other`) and, when visible, where the shuttle landed in
-   court metres (`x` across from the left singles line, `y` from the near
-   baseline) or `null`.
-4. **Rallies** — start/end time and the winner as seen from the camera
-   (`near`, `far`, or `unknown`).
+3. **Shots** — for each contact: the `hitter` (`near` or `far`), the `name` as
+   written (empty when not named; it is scored as the first of `serve smash drop
+   clear block drive lift push net` it contains, as either push or lift when it
+   has both, and not at all when it says "cut"), the `marks` `cross`, `backhand`
+   and `jump` (each `true`, `false` or `null` for not said), the `source` (`sound`,
+   `added` or `hittimes`) and, when visible, where the shuttle landed in court
+   metres (`x` across from the left singles line, `y` from the near baseline) or
+   `null`.
+4. **Rallies** — start/end time; the `end` (the hit it ended on and `how`: `in`,
+   `out`, `net` or `null` when not seen), or `null` when not said; the `reason`
+   (`winner` or `let in` when in, `forced` or `unforced` when out or in the net,
+   or `null`); the `turn` (`null` when not said, `"none"`, or the time of the hit
+   it turned on); `notes`; and the `winner` as seen from the camera (`near`,
+   `far`, or `unknown`), which must follow from the end: the hitter of the last
+   shot won if it came down in, the other player if it went out or into the net.
 5. **Body poses** — `selectedPlayer` (`near` or `far`) and, for each hit, that
    player's 17 COCO joints (nose, eyes, ears, shoulders, elbows, wrists, hips,
    knees, ankles) as `[x, y, visibility]` in pixels: visibility `2` visible, `1`
@@ -89,7 +112,7 @@ version.
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "clipId": "clip-001",
   "sourceFps": 60,
   "imageSize": [1920, 1080],
@@ -99,10 +122,12 @@ version.
   ],
   "contacts": [{ "timeMs": 1200 }, { "timeMs": 2100 }],
   "shots": [
-    { "timeMs": 1200, "label": "serve", "landing": { "x": 2.4, "y": 9.8 } },
-    { "timeMs": 2100, "label": "clear", "landing": null }
+    { "timeMs": 1200, "hitter": "far", "name": "serve", "marks": { "cross": null, "backhand": null, "jump": null }, "source": "sound", "landing": { "x": 2.4, "y": 9.8 } },
+    { "timeMs": 2100, "hitter": "near", "name": "backhand cross lift", "marks": { "cross": true, "backhand": true, "jump": false }, "source": "added", "landing": null }
   ],
-  "rallies": [{ "startMs": 800, "endMs": 4300, "winner": "near" }],
+  "rallies": [
+    { "startMs": 800, "endMs": 4300, "winner": "far", "end": { "timeMs": 2100, "how": "out" }, "reason": "unforced", "turn": "none", "notes": "" }
+  ],
   "shuttlePoints": [
     { "timeMs": 1267, "x": 980.5, "y": 412.0 },
     { "timeMs": 1300, "visible": false }
@@ -111,6 +136,8 @@ version.
 ```
 
 `worker/test_golden.py` validates this example, so it cannot drift from the schema.
+Version 1 files, with one `label` per shot and only a winner per rally, still load
+in the labeller and in `evaluation.evaluate`.
 
 ## Running the baseline
 

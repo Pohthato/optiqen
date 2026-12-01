@@ -23,6 +23,30 @@
   ];
   const WINNERS = ["near", "far", "unknown"];
   const PLAYERS = ["near", "far"];
+  const SCHEMA_VERSIONS = [1, 2];
+  // Where a hit came from: a sound hint accepted, added by hand, or converted from hittimes.txt.
+  const SOURCES = ["sound", "added", "hittimes"];
+  // Each true, false or null (not said).
+  const MARKS = ["cross", "backhand", "jump"];
+  // A typed name sets a mark when one of its words starts like this; "across" is not "cross".
+  const MARK_WORDS = { cross: /\bcros/i, backhand: /\bbackhand/i, jump: /\bjump/i };
+  const HOWS = ["in", "out", "net"];
+  const REASONS = { in: ["winner", "let in"], out: ["forced", "unforced"], net: ["forced", "unforced"] };
+  const FIELDS = ["hit", "hitter", "name", "marks.cross", "marks.backhand", "marks.jump", "end", "reason", "turn"];
+  const OUTCOMES = ["kept", "changed", "cantTell"];
+  // The scored names a written name may be, from the first of these words it contains.
+  const NAME_WORDS = [
+    ["cut", []],
+    ["serve", ["serve"]],
+    ["smash", ["smash"]],
+    ["drop", ["drop"]],
+    ["clear", ["clear"]],
+    ["block", ["block"]],
+    ["drive", ["drive"]],
+    ["lift", ["lift"]],
+    ["push", ["push"]],
+    ["net", ["net"]],
+  ];
   const COCO_JOINTS = [
     "nose", "left_eye", "right_eye", "left_ear", "right_ear", "left_shoulder", "right_shoulder",
     "left_elbow", "right_elbow", "left_wrist", "right_wrist", "left_hip", "right_hip",
@@ -96,6 +120,7 @@
       keypoints: {},
       contacts: [],
       rallies: [],
+      server: "near",
       selectedPlayer: null,
       poses: {},
       shuttle: {},
@@ -103,37 +128,136 @@
     };
   }
 
+  const noMarks = () => ({ cross: null, backhand: null, jump: null });
+  const otherPlayer = player => (player === "near" ? "far" : "near");
+
+  function newRally(startMs, endMs) {
+    return { startMs, endMs, winner: "unknown", end: null, reason: null, turn: null, notes: "" };
+  }
+
   /** Fill in fields that autosaves from older versions of the labeller lack. */
   function normalizeState(saved) {
-    const state = emptyState(saved.clipId, saved.fps, saved.imageSize || [0, 0]);
-    return {
-      ...state,
+    const state = {
+      ...emptyState(saved.clipId, saved.fps, saved.imageSize || [0, 0]),
       ...saved,
+      server: PLAYERS.includes(saved.server) ? saved.server : "near",
+      contacts: (saved.contacts || []).map(contact => {
+        if ("name" in contact) return contact;
+        const { label, ...rest } = contact;
+        return { ...rest, hitter: null, hitterSet: false, name: !label || label === "other" ? "" : label, marks: noMarks(), source: "added" };
+      }),
+      rallies: (saved.rallies || []).map(rally => ({ ...newRally(rally.startMs, rally.endMs), ...rally })),
       poses: saved.poses || {},
       shuttle: saved.shuttle || {},
       hitSuggestions: saved.hitSuggestions || [],
       selectedPlayer: saved.selectedPlayer || null,
     };
+    settle(state);
+    return state;
   }
 
-  function addContact(state, timeMs, label) {
+  function contactAt(state, index) {
+    if (!state.contacts[index]) throw new Error(`No contact at index ${index}`);
+    return state.contacts[index];
+  }
+
+  function rallyAt(state, index) {
+    if (!state.rallies[index]) throw new Error(`No rally at index ${index}`);
+    return state.rallies[index];
+  }
+
+  function checkPlayer(player) {
+    if (!PLAYERS.includes(player)) throw new Error(`A hitter must be near or far, not ${player}`);
+  }
+
+  /** Who won a rally that ended at `hitter`'s shot, as Python's winner_of. */
+  function winnerOf(hitter, how) {
+    if (how === null) return "unknown";
+    return how === "in" ? hitter : otherPlayer(hitter);
+  }
+
+  /**
+   * Hitters alternate from the server, except hits set by hand; the first hit is the serve, so a
+   * hand-set first hitter becomes the server. Each rally's winner follows the hit it ended on.
+   */
+  function settle(state) {
+    state.contacts.forEach((contact, i) => {
+      if (i === 0) {
+        if (contact.hitterSet) state.server = contact.hitter;
+        contact.hitterSet = false;
+        contact.hitter = state.server;
+      } else if (!contact.hitterSet) {
+        contact.hitter = otherPlayer(state.contacts[i - 1].hitter);
+      }
+    });
+    for (const rally of state.rallies) {
+      if (!rally.end) continue;
+      const hit = state.contacts.find(contact => contact.timeMs === rally.end.timeMs);
+      rally.winner = hit ? winnerOf(hit.hitter, rally.end.how) : "unknown";
+    }
+  }
+
+  /** The scored names a written name counts as, as Python's labels_for: [] when it is not scored. */
+  function labelsFor(name) {
+    const words = String(name).toLowerCase().split(/[:,(]/)[0].trim().split(/\s+/).join(" ");
+    if (words.includes("push") && words.includes("lift")) return ["push", "lift"];
+    const found = NAME_WORDS.find(([word]) => words.includes(word));
+    return found ? [...found[1]] : [];
+  }
+
+  /** The name as typed; a mark word in it sets that mark, and nothing typed clears one. */
+  function nameHit(contact, name) {
+    contact.name = String(name);
+    for (const mark of MARKS) if (MARK_WORDS[mark].test(contact.name)) contact.marks[mark] = true;
+  }
+
+  function addContact(state, timeMs, name = "", source = "added") {
     const time = Math.round(finite(timeMs, "Contact time"));
     const existing = state.contacts.findIndex(contact => Math.abs(contact.timeMs - time) <= MERGE_WINDOW_MS);
     if (existing >= 0) return existing;
-    state.contacts.push({ timeMs: time, label: label || "other" });
+    const contact = { timeMs: time, hitter: state.server, hitterSet: false, name: "", marks: noMarks(), source };
+    nameHit(contact, name);
+    state.contacts.push(contact);
     state.contacts.sort((a, b) => a.timeMs - b.timeMs);
-    return state.contacts.findIndex(contact => contact.timeMs === time);
+    settle(state);
+    return state.contacts.indexOf(contact);
   }
 
-  function setLabel(state, index, label) {
-    if (!SHOT_LABELS.includes(label)) throw new Error(`Unknown shot label: ${label}`);
-    if (!state.contacts[index]) throw new Error(`No contact at index ${index}`);
-    state.contacts[index].label = label;
+  function setServer(state, hitter) {
+    checkPlayer(hitter);
+    state.server = hitter;
+    settle(state);
   }
 
+  function setHitter(state, index, hitter) {
+    checkPlayer(hitter);
+    const contact = contactAt(state, index);
+    contact.hitter = hitter;
+    contact.hitterSet = true;
+    settle(state);
+  }
+
+  function setName(state, index, name) {
+    nameHit(contactAt(state, index), name);
+  }
+
+  /** Not said, then yes, then no, then not said again. */
+  function cycleMark(state, index, mark) {
+    if (!MARKS.includes(mark)) throw new Error(`Unknown mark: ${mark}`);
+    const marks = contactAt(state, index).marks;
+    marks[mark] = marks[mark] === null ? true : marks[mark] === true ? false : null;
+  }
+
+  /** Deleting a hit also drops its pose, and any rally end or turn on it. */
   function removeContact(state, index) {
     const [removed] = state.contacts.splice(index, 1);
-    if (removed && state.poses) delete state.poses[String(removed.timeMs)];
+    if (!removed) return;
+    if (state.poses) delete state.poses[String(removed.timeMs)];
+    for (const rally of state.rallies) {
+      if (rally.end && rally.end.timeMs === removed.timeMs) Object.assign(rally, { end: null, reason: null, winner: "unknown" });
+      if (rally.turn === removed.timeMs) rally.turn = null;
+    }
+    settle(state);
   }
 
   function nearestContactIndex(state, timeMs, toleranceMs = Infinity) {
@@ -156,7 +280,7 @@
       open.startMs = time;
       return;
     }
-    state.rallies.push({ startMs: time, endMs: null, winner: "unknown" });
+    state.rallies.push(newRally(time, null));
   }
 
   function endRally(state, timeMs) {
@@ -167,10 +291,45 @@
     open.endMs = time;
   }
 
-  function setWinner(state, winner) {
-    if (!WINNERS.includes(winner)) throw new Error(`Unknown winner: ${winner}`);
-    if (state.rallies.length === 0) throw new Error("No rally to set a winner on.");
-    state.rallies[state.rallies.length - 1].winner = winner;
+  const reasonFits = (reason, how) => reason === null || (REASONS[how] || []).includes(reason);
+
+  /**
+   * The hit the rally ended on and how (in, out, net, or null when not seen); null for both when
+   * not said. This confirms a suggested rally; a reason that no longer fits is dropped.
+   */
+  function setRallyEnd(state, index, timeMs, how) {
+    const rally = rallyAt(state, index);
+    if (how !== null && !HOWS.includes(how)) throw new Error(`A rally ends in, out or in the net, or how is not seen; not ${how}.`);
+    if (timeMs === null) {
+      if (how !== null) throw new Error("Say which hit ended the rally before how it ended.");
+      Object.assign(rally, { end: null, winner: "unknown" });
+    } else {
+      if (!state.contacts.some(contact => contact.timeMs === timeMs)) throw new Error(`No hit at ${timeMs} ms to end the rally on.`);
+      rally.end = { timeMs, how };
+    }
+    if (!reasonFits(rally.reason, how)) rally.reason = null;
+    delete rally.confirmed;
+    settle(state);
+  }
+
+  function setReason(state, index, reason) {
+    const rally = rallyAt(state, index);
+    const how = rally.end ? rally.end.how : null;
+    if (!reasonFits(reason, how)) throw new Error(`"${reason}" does not fit a rally that ended ${how === null ? "not seen" : how}.`);
+    rally.reason = reason;
+  }
+
+  /** Where the rally turned: null when not said, "none", or the time of the hit it turned on. */
+  function setTurn(state, index, turn) {
+    const rally = rallyAt(state, index);
+    if (turn !== null && turn !== "none" && !state.contacts.some(contact => contact.timeMs === turn)) {
+      throw new Error("A turn is not said, none, or a hit's time.");
+    }
+    rally.turn = turn;
+  }
+
+  function setNotes(state, index, text) {
+    rallyAt(state, index).notes = String(text);
   }
 
   // timeMs is the frame the point was clicked on: handheld clips move the camera, so a
@@ -498,14 +657,15 @@
     return state.hitSuggestions.findIndex((s, i) => i > afterIndex && s.status === "pending");
   }
 
-  function acceptSuggestion(state, index, contactTimeMs, label) {
+  function acceptSuggestion(state, index, contactTimeMs, name) {
     const suggestion = state.hitSuggestions[index];
     if (!suggestion) throw new Error(`No suggestion at index ${index}`);
     if (Math.abs(contactTimeMs - suggestion.timeMs) > SUGGESTION_WINDOW_MS) {
       throw new Error(`That frame is far from the suggested hit at ${(suggestion.timeMs / 1000).toFixed(2)} s; press N to go back to it.`);
     }
-    const contact = addContact(state, contactTimeMs, label);
-    if (label) setLabel(state, contact, label);
+    const contact = addContact(state, contactTimeMs, name, "sound");
+    state.contacts[contact].source = "sound";
+    if (name) setName(state, contact, name);
     state.hitSuggestions[index].status = "accepted";
     return contact;
   }
@@ -529,26 +689,18 @@
     return groups.map(group => ({ startMs: Math.max(0, group[0] - 600), endMs: group[group.length - 1] + 1500 }));
   }
 
-  /** Suggested rallies stay unconfirmed (and out of the export) until a winner is chosen. */
+  /** Suggested rallies stay unconfirmed (and out of the export) until how each ended is set. */
   function applyRallySuggestions(state, durationMs) {
     let added = 0;
     for (const suggestion of suggestRallies(state.contacts)) {
       const endMs = durationMs ? Math.min(suggestion.endMs, Math.round(durationMs)) : suggestion.endMs;
       const overlaps = state.rallies.some(rally => suggestion.startMs < (rally.endMs ?? Infinity) && rally.startMs < endMs);
       if (overlaps || endMs <= suggestion.startMs) continue;
-      state.rallies.push({ startMs: suggestion.startMs, endMs, winner: "unknown", confirmed: false });
+      state.rallies.push({ ...newRally(suggestion.startMs, endMs), confirmed: false });
       added += 1;
     }
     state.rallies.sort((a, b) => a.startMs - b.startMs);
     return added;
-  }
-
-  /** Choosing a winner (including "unknown") is what confirms a suggested rally. */
-  function setRallyWinner(state, index, winner) {
-    if (!WINNERS.includes(winner)) throw new Error(`Unknown winner: ${winner}`);
-    if (!state.rallies[index]) throw new Error(`No rally at index ${index}`);
-    state.rallies[index].winner = winner;
-    delete state.rallies[index].confirmed;
   }
 
   function setRallyBounds(state, index, startMs, endMs) {
@@ -722,20 +874,6 @@
     return found;
   }
 
-  function importWorkerResult(state, result) {
-    const shots = result.shots || [];
-    let added = 0;
-    for (const event of result.events || []) {
-      if (event.type !== "contact" || typeof event.timeMs !== "number") continue;
-      const shot = shots.find(candidate => Math.abs(candidate.timeMs - event.timeMs) <= 100);
-      const label = shot && shot.verified && SHOT_LABELS.includes(shot.label) ? shot.label : "other";
-      const before = state.contacts.length;
-      addContact(state, event.timeMs, label);
-      if (state.contacts.length > before) added += 1;
-    }
-    return added;
-  }
-
   function buildGolden(state) {
     const warnings = [];
     const rallies = [];
@@ -749,15 +887,23 @@
         unchecked += 1;
         continue;
       }
-      rallies.push({ startMs: rally.startMs, endMs: rally.endMs, winner: rally.winner });
+      rallies.push({
+        startMs: rally.startMs,
+        endMs: rally.endMs,
+        winner: rally.winner,
+        end: rally.end ? { timeMs: rally.end.timeMs, how: rally.end.how } : null,
+        reason: rally.reason,
+        turn: rally.turn,
+        notes: rally.notes,
+      });
     }
-    if (unchecked > 0) warnings.push(`${unchecked} suggested rally(s) not checked yet: choose a winner to confirm each one.`);
-    const unlabelled = state.contacts.filter(contact => contact.label === "other").length;
-    if (unlabelled > 0) warnings.push(`${unlabelled} contact(s) are still labelled "other".`);
+    if (unchecked > 0) warnings.push(`${unchecked} suggested rally(s) not checked yet: say how each ended to confirm it.`);
+    const unnamed = state.contacts.filter(contact => !contact.name.trim()).length;
+    if (unnamed > 0) warnings.push(`${unnamed} hit(s) have no name.`);
     const missingPoses = state.selectedPlayer ? poseTargets(state).length : 0;
     if (missingPoses > 0) warnings.push(`${missingPoses} hit frame(s) still need a body pose.`);
     const doc = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       clipId: state.clipId,
       sourceFps: state.fps,
       imageSize: [state.imageSize[0], state.imageSize[1]],
@@ -768,7 +914,14 @@
         return item;
       }),
       contacts: state.contacts.map(contact => ({ timeMs: contact.timeMs })),
-      shots: state.contacts.map(contact => ({ timeMs: contact.timeMs, label: contact.label, landing: null })),
+      shots: state.contacts.map(contact => ({
+        timeMs: contact.timeMs,
+        hitter: contact.hitter,
+        name: contact.name,
+        marks: { cross: contact.marks.cross, backhand: contact.marks.backhand, jump: contact.marks.jump },
+        source: contact.source,
+        landing: null,
+      })),
       rallies,
     };
     if (state.selectedPlayer) doc.selectedPlayer = state.selectedPlayer;
@@ -793,14 +946,35 @@
       if (item.source !== undefined) point.source = item.source;
       state.keypoints[item.name] = point;
     }
-    const labelAt = new Map((doc.shots || []).map(shot => [shot.timeMs, shot.label]));
+    // Version 1 files name each hit by one label and say nothing of hitters: they alternate from
+    // the server. In version 2 the first hit's hitter is the server and any hitter that breaks the
+    // alternation was set by hand.
+    const version2 = doc.schemaVersion === 2;
+    const shotAt = new Map((doc.shots || []).map(shot => [shot.timeMs, shot]));
     for (const contact of doc.contacts || []) {
-      state.contacts.push({ timeMs: contact.timeMs, label: labelAt.get(contact.timeMs) || "other" });
+      const shot = shotAt.get(contact.timeMs) || {};
+      state.contacts.push(version2
+        ? { timeMs: contact.timeMs, hitter: shot.hitter, hitterSet: false, name: shot.name, marks: { ...noMarks(), ...shot.marks }, source: shot.source }
+        : { timeMs: contact.timeMs, hitter: null, hitterSet: false, name: !shot.label || shot.label === "other" ? "" : shot.label, marks: noMarks(), source: "added" });
     }
     state.contacts.sort((a, b) => a.timeMs - b.timeMs);
-    for (const rally of doc.rallies || []) {
-      state.rallies.push({ startMs: rally.startMs, endMs: rally.endMs, winner: rally.winner });
+    if (version2) {
+      state.contacts.forEach((contact, i) => {
+        if (i === 0) state.server = contact.hitter;
+        else contact.hitterSet = contact.hitter !== otherPlayer(state.contacts[i - 1].hitter);
+      });
     }
+    for (const rally of doc.rallies || []) {
+      state.rallies.push({
+        ...newRally(rally.startMs, rally.endMs),
+        winner: rally.winner,
+        end: rally.end ? { timeMs: rally.end.timeMs, how: rally.end.how ?? null } : null,
+        reason: rally.reason ?? null,
+        turn: rally.turn ?? null,
+        notes: rally.notes ?? "",
+      });
+    }
+    settle(state);
     state.selectedPlayer = doc.selectedPlayer || null;
     for (const pose of doc.poses || []) state.poses[String(pose.timeMs)] = { player: pose.player, keypoints: pose.keypoints };
     for (const point of doc.shuttlePoints || []) {
@@ -817,7 +991,8 @@
   function validateGolden(doc) {
     if (!doc || typeof doc !== "object" || Array.isArray(doc)) return ["document must be a JSON object"];
     const errors = [];
-    if (doc.schemaVersion !== 1) errors.push("schemaVersion must be 1");
+    const version = doc.schemaVersion;
+    if (!SCHEMA_VERSIONS.includes(version)) errors.push("schemaVersion must be one of 1, 2");
     if (typeof doc.clipId !== "string" || !doc.clipId.trim()) errors.push("clipId must be a non-empty string");
     if (!isNumber(doc.sourceFps) || doc.sourceFps <= 0) errors.push("sourceFps must be a positive number");
     const size = doc.imageSize;
@@ -839,9 +1014,11 @@
     contacts.forEach((item, i) => {
       if (!item || !isNumber(item.timeMs) || item.timeMs < 0) errors.push(`contacts[${i}]: timeMs must be a non-negative number`);
     });
-    (Array.isArray(doc.shots) ? doc.shots : []).forEach((item, i) => {
+    const shots = Array.isArray(doc.shots) ? doc.shots : [];
+    shots.forEach((item, i) => {
       if (!item || !isNumber(item.timeMs) || item.timeMs < 0) { errors.push(`shots[${i}]: timeMs must be a non-negative number`); return; }
-      if (!SHOT_LABELS.includes(item.label)) errors.push(`shots[${i}]: unknown label`);
+      if (version === 2) errors.push(...hitErrors(`shots[${i}]`, item));
+      else if (!SHOT_LABELS.includes(item.label)) errors.push(`shots[${i}]: unknown label`);
       const landing = item.landing;
       if (landing !== null && landing !== undefined) {
         const ok = typeof landing === "object" && isNumber(landing.x) && isNumber(landing.y) &&
@@ -854,6 +1031,7 @@
       if (!item || !isNumber(item.startMs) || !isNumber(item.endMs)) { errors.push(`rallies[${i}]: startMs and endMs must be numbers`); return; }
       if (item.startMs >= item.endMs) errors.push(`rallies[${i}]: startMs must be before endMs`);
       if (!WINNERS.includes(item.winner)) errors.push(`rallies[${i}]: unknown winner`);
+      else if (version === 2) errors.push(...rallyErrors(`rallies[${i}]`, item, shots));
     });
     if ("selectedPlayer" in doc && !PLAYERS.includes(doc.selectedPlayer)) errors.push("selectedPlayer must be near or far when present");
     const contactTimes = new Set(contacts.filter(c => c && isNumber(c.timeMs)).map(c => c.timeMs));
@@ -886,6 +1064,74 @@
       if (shuttleTimes.has(item.timeMs)) errors.push(`${where}: duplicate frame`);
       shuttleTimes.add(item.timeMs);
     });
+    if (version === 2) {
+      const times = items => items.filter(item => item && isNumber(item.timeMs)).map(item => item.timeMs).sort((a, b) => a - b).join();
+      if (times(shots) !== times(contacts)) errors.push("shots and contacts must hold the same hit times, one shot per contact");
+      if ("checked" in doc) errors.push(...checkedErrors(doc.checked));
+    }
+    return errors;
+  }
+
+  const isObject = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+  function hitErrors(where, item) {
+    const errors = [];
+    if (typeof item.name !== "string") errors.push(`${where}: name must be a string (empty when not named)`);
+    if (!PLAYERS.includes(item.hitter)) errors.push(`${where}: hitter must be near or far`);
+    const marks = item.marks;
+    const marksOk = isObject(marks) && Object.keys(marks).sort().join() === [...MARKS].sort().join() &&
+      Object.values(marks).every(value => value === null || typeof value === "boolean");
+    if (!marksOk) errors.push(`${where}: marks must give cross, backhand and jump, each true, false or null`);
+    if (!SOURCES.includes(item.source)) errors.push(`${where}: source must be sound, added or hittimes`);
+    return errors;
+  }
+
+  function rallyErrors(where, rally, shots) {
+    const errors = [];
+    const hitterAt = new Map(shots.filter(shot => shot && isNumber(shot.timeMs)).map(shot => [shot.timeMs, shot.hitter]));
+    let end = rally.end ?? null;
+    let how = null;
+    if (end !== null) {
+      if (!isObject(end) || !hitterAt.has(end.timeMs)) {
+        errors.push(`${where}: end must be null or name a labelled hit by its timeMs`);
+        end = null;
+      } else if (end.how != null && !HOWS.includes(end.how)) {
+        errors.push(`${where}: end how must be in, out, net or null (not seen)`);
+      } else {
+        how = end.how ?? null;
+      }
+    }
+    if (!reasonFits(rally.reason ?? null, how)) errors.push(`${where}: reason does not fit how the rally ended`);
+    if (end !== null && PLAYERS.includes(hitterAt.get(end.timeMs))) {
+      const expected = winnerOf(hitterAt.get(end.timeMs), how);
+      if (rally.winner !== expected) errors.push(`${where}: winner must be ${expected}, from the end`);
+    }
+    const turn = rally.turn ?? null;
+    if (turn !== null && turn !== "none" && !hitterAt.has(turn)) errors.push(`${where}: turn must be null (not said), none or a labelled hit's timeMs`);
+    if ("notes" in rally && typeof rally.notes !== "string") errors.push(`${where}: notes must be a string`);
+    return errors;
+  }
+
+  function checkedErrors(checked) {
+    if (!isObject(checked)) return ["checked must be an object"];
+    const errors = [];
+    const analysis = isObject(checked.analysis) ? checked.analysis : {};
+    if (typeof analysis.file !== "string" || !analysis.file) errors.push("checked.analysis.file must name the analysis file");
+    if (typeof analysis.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(analysis.sha256)) errors.push("checked.analysis.sha256 must be 64 lowercase hex digits");
+    for (const key of ["listed", "changes"]) {
+      const items = checked[key];
+      if (!Array.isArray(items)) {
+        errors.push(`checked.${key} must be a list`);
+        continue;
+      }
+      items.forEach((item, i) => {
+        const where = `checked.${key}[${i}]`;
+        if (!isObject(item)) return errors.push(`${where} must be an object`);
+        if (!FIELDS.includes(item.field)) errors.push(`${where}: field must be one of ${FIELDS.join(", ")}`);
+        if (item.timeMs != null && !isNumber(item.timeMs)) errors.push(`${where}: timeMs must be a number or null`);
+        if (key === "listed" && !OUTCOMES.includes(item.outcome)) errors.push(`${where}: outcome must be kept, changed or cantTell`);
+      });
+    }
     return errors;
   }
 
@@ -941,16 +1187,29 @@
     COCO_JOINTS,
     SKELETON,
     PLAYERS,
+    SOURCES,
+    MARKS,
+    HOWS,
+    REASONS,
+    FIELDS,
+    OUTCOMES,
     SOUND_LEAD_MS,
     emptyState,
     normalizeState,
+    labelsFor,
     addContact,
-    setLabel,
+    setServer,
+    setHitter,
+    setName,
+    cycleMark,
     removeContact,
     nearestContactIndex,
     startRally,
     endRally,
-    setWinner,
+    setRallyEnd,
+    setReason,
+    setTurn,
+    setNotes,
     setKeypoint,
     removeKeypoint,
     courtHomography,
@@ -969,7 +1228,6 @@
     dismissSuggestion,
     suggestRallies,
     applyRallySuggestions,
-    setRallyWinner,
     setRallyBounds,
     rallyIndexAt,
     setSelectedPlayer,
@@ -986,7 +1244,6 @@
     candidatesFromDetections,
     pickPlayer,
     previousPose,
-    importWorkerResult,
     buildGolden,
     stateFromGolden,
     validateGolden,
