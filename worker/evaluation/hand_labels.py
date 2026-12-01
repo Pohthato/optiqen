@@ -37,25 +37,11 @@ from typing import Any
 
 import numpy as np
 
-from evaluation.golden import GOLDEN_SHOT_LABELS
+from evaluation.golden import GOLDEN_SHOT_LABELS, labels_for
 from evaluation.metrics import macro_f1, macro_f1_interval, match_events
 
 TOLERANCE_MS = 250.0  # hits timed by eye, some with the racket blurred or hidden
 SHOT_WITHIN_MS = 100.0
-# The golden labels a hand-written name may be, from the first of these words it contains. A
-# name with both "push" and "lift" may be either: the two are a matter of judgement.
-NAME_WORDS = (
-    ("cut", ()),  # a cut may be a drop or a smash: not scored until it is named
-    ("serve", ("serve",)),
-    ("smash", ("smash",)),
-    ("drop", ("drop",)),
-    ("clear", ("clear",)),
-    ("block", ("block",)),
-    ("drive", ("drive",)),
-    ("lift", ("lift",)),
-    ("push", ("push",)),
-    ("net", ("net",)),
-)
 DETAIL_WORDS = (("cross", "cros"), ("backhand", "backhand"), ("jump", "jump"))  # "cros net" too
 END_NOTE = "end of rally"
 END_WORDS = (("net", r"\bnet\b"), ("out", r"\bout\b"), ("in", r"\bin\b"))  # "into the net" is net
@@ -91,13 +77,6 @@ def winner(hitter: str, end: str | None) -> str | None:
     if end is None:
         return None
     return hitter if end == "in" else "far" if hitter == "near" else "near"
-
-
-def labels_for(name: str) -> tuple[str, ...]:
-    words = _clean(name)
-    if "push" in words and "lift" in words:
-        return ("push", "lift")
-    return next((labels for word, labels in NAME_WORDS if word in words), ())
 
 
 def read_labels(text: str) -> dict[str, list[LabelledHit]]:

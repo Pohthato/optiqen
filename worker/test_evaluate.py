@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from evaluation.evaluate import evaluate_clip, evaluate_directory, main
+from evaluation.evaluate import _shot_labels, evaluate_clip, evaluate_directory, main
 from geometry.synthetic import observe, standard_scenes
 
 
@@ -45,6 +45,16 @@ RESULT = {
 
 
 class EvaluateClipTests(unittest.TestCase):
+    def test_version_2_truth_labels_come_from_the_names(self):
+        golden = golden_clip()
+        golden["schemaVersion"] = 2
+        golden["shots"] = [
+            {"timeMs": t, "hitter": who, "name": name, "marks": {"cross": None, "backhand": None, "jump": None}, "source": "added", "landing": None}
+            for t, who, name in ((1000, "near", "lift"), (2000, "far", "jump smash"), (3000, "near", "cut"))
+        ]
+        y_true, _, _, _ = _shot_labels(golden, {"shots": []})
+        self.assertEqual(y_true, ["lift", "smash", "other"])
+
     def test_contact_metrics_at_both_tolerances(self):
         report = evaluate_clip(golden_clip(), RESULT)
         tight = report["contacts"]["tol33ms"]

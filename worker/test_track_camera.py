@@ -10,6 +10,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from evaluation.golden import keypoint_frame
 from evaluation.track import floor_error_cm
 from geometry.camera import Camera
 from geometry.synthetic import observe
@@ -97,6 +98,15 @@ class TrackCameraCliTests(unittest.TestCase):
         code, err, _ = self.run_cli({"courtKeypoints": [{"name": "back0_sl", "x": 1.0, "y": 2.0, "timeMs": 0}]})
         self.assertEqual(code, 1)
         self.assertIn("court points", err)
+
+
+class LabelFileTests(unittest.TestCase):
+    def test_hits_in_a_label_file_leave_the_court_points_alone(self):
+        points = [{"name": "back0_sl", "x": 100.0, "y": 900.0, "timeMs": 0}, {"name": "back0_sr", "x": 1800.0, "y": 900.0, "timeMs": 0}]
+        shot = {"timeMs": 1000, "hitter": "near", "name": "smash", "marks": {"cross": True, "backhand": None, "jump": None}, "source": "sound", "landing": None}
+        labelled = {"schemaVersion": 2, "courtKeypoints": points, "contacts": [{"timeMs": 1000}], "shots": [shot], "rallies": [{"startMs": 0, "endMs": 2000, "winner": "near", "end": {"timeMs": 1000, "how": "in"}, "reason": "winner", "turn": None, "notes": ""}]}
+        bare = {"schemaVersion": 2, "courtKeypoints": points, "contacts": [], "shots": [], "rallies": []}
+        self.assertEqual(keypoint_frame(labelled), keypoint_frame(bare))
 
 
 if __name__ == "__main__":

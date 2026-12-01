@@ -6,7 +6,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from evaluation.hand_labels import labels_for, main, match_clip, read_labels, summarise, winner
+from evaluation.hand_labels import main, match_clip, read_labels, summarise, winner
 
 LABELS = """// notes: push vs lift is subjective
 Clip 3:
@@ -41,18 +41,6 @@ class ReadLabelsTests(unittest.TestCase):
         self.assertEqual([h.hitter for h in hits], ["far", "near", "far", "near", "far", "near", "far", "near"])
         self.assertEqual([h.name for h in hits], ["serve", "net", "chop net", "cross push/lift", "half smash", "cross block", "backhand cut off cross", "push"])
         self.assertEqual(clips["Clip 4"][0].hitter, "near")
-
-    def test_names_stand_for_the_labels_they_may_be(self):
-        self.assertEqual(labels_for("cross push/lift"), ("push", "lift"))
-        self.assertEqual(labels_for("lift/push"), ("push", "lift"))
-        self.assertEqual(labels_for("backhand cut off cross"), ())
-        self.assertEqual(labels_for("jump out stop drop: into the net"), ("drop",))
-        self.assertEqual(labels_for("cross flat slice/drop"), ("drop",))
-        self.assertEqual(labels_for("net from low"), ("net",))
-        self.assertEqual(labels_for("lift from low"), ("lift",))
-        self.assertEqual(labels_for("long net"), ("net",))
-        self.assertEqual(labels_for("backhand save clear"), ("clear",))
-        self.assertEqual(labels_for("waved at the crowd"), ())
 
     def test_the_hit_that_ended_the_rally_and_how(self):
         self.assertEqual([h.end for h in read_labels(LABELS)["Clip 3"]], [None] * 7 + ["out"])  # 4.88 s was in, but not the end

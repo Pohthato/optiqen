@@ -4,15 +4,38 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
 from geometry.court_model import COURT_LENGTH_M, DOUBLES_MARGIN_M, KEYPOINTS, SINGLES_WIDTH_M
 
-SCHEMA_VERSION = 1
+# Version 2 says each hit's hitter, its name as the labeller wrote it, its marks and where it came
+# from, and how and why the rally ended; a checked file adds what changed after the analysis was seen.
+SCHEMA_VERSIONS = (1, 2)
 GOLDEN_SHOT_LABELS = ("serve", "clear", "drop", "net", "lift", "drive", "push", "smash", "block", "other")
 WINNERS = ("near", "far", "unknown")
 PLAYERS = ("near", "far")
+SOURCES = ("sound", "added", "hittimes")  # a sound hint accepted, a hit added by hand, or hittimes.txt
+MARKS = ("cross", "backhand", "jump")  # each true, false or null (not said)
+HOWS = ("in", "out", "net")
+REASONS = {"in": ("winner", "let in"), "out": ("forced", "unforced"), "net": ("forced", "unforced")}
+FIELDS = ("hit", "hitter", "name", "marks.cross", "marks.backhand", "marks.jump", "end", "reason", "turn")
+OUTCOMES = ("kept", "changed", "cantTell")
+# The golden labels a written name may be, from the first of these words it contains. A name with
+# both "push" and "lift" may be either: the two are a matter of judgement.
+NAME_WORDS = (
+    ("cut", ()),  # a cut may be a drop or a smash: not scored until it is named
+    ("serve", ("serve",)),
+    ("smash", ("smash",)),
+    ("drop", ("drop",)),
+    ("clear", ("clear",)),
+    ("block", ("block",)),
+    ("drive", ("drive",)),
+    ("lift", ("lift",)),
+    ("push", ("push",)),
+    ("net", ("net",)),
+)
 # Where a court point came from: clicked by a person, a geometric proposal accepted as-is,
 # or a proposal a person moved. Only clicked and adjusted points are independent evidence.
 KEYPOINT_SOURCES = ("clicked", "adjusted", "proposed")
@@ -29,12 +52,37 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def labels_for(name: str) -> tuple[str, ...]:
+    """The golden labels a written name may be: () when it is not scored. Notes after a colon or
+    comma, or in brackets, are not part of the name."""
+    words = " ".join(re.split(r"[:,(]", name.lower())[0].split())
+    if "push" in words and "lift" in words:
+        return ("push", "lift")
+    return next((labels for word, labels in NAME_WORDS if word in words), ())
+
+
+def shot_label(shot: dict[str, Any]) -> str:
+    """A shot's one golden label: as given (version 1), or the first its name may be (version 2)."""
+    if "label" in shot:
+        return shot["label"]
+    return next(iter(labels_for(shot["name"])), "other")
+
+
+def winner_of(hitter: str, how: str | None) -> str:
+    """Who won a rally that ended at `hitter`'s shot: the hitter when it came down in, the other
+    player when it went out or into the net, unknown when how it ended was not seen."""
+    if how is None:
+        return "unknown"
+    return hitter if how == "in" else "far" if hitter == "near" else "near"
+
+
 def validate_golden(doc: Any) -> list[str]:
     if not isinstance(doc, dict):
         return ["document must be a JSON object"]
     errors: list[str] = []
-    if doc.get("schemaVersion") != SCHEMA_VERSION:
-        errors.append(f"schemaVersion must be {SCHEMA_VERSION}")
+    version = doc.get("schemaVersion")
+    if version not in SCHEMA_VERSIONS:
+        errors.append(f"schemaVersion must be one of {', '.join(map(str, SCHEMA_VERSIONS))}")
     clip_id = doc.get("clipId")
     if not isinstance(clip_id, str) or not clip_id.strip():
         errors.append("clipId must be a non-empty string")
@@ -71,7 +119,9 @@ def validate_golden(doc: Any) -> list[str]:
         if not isinstance(item, dict) or not _is_number(item.get("timeMs")) or item["timeMs"] < 0:
             errors.append(f"{where}: timeMs must be a non-negative number")
             continue
-        if item.get("label") not in GOLDEN_SHOT_LABELS:
+        if version == 2:
+            errors.extend(_hit_errors(where, item))
+        elif item.get("label") not in GOLDEN_SHOT_LABELS:
             errors.append(f"{where}: label must be one of {', '.join(GOLDEN_SHOT_LABELS)}")
         landing = item.get("landing")
         if landing is not None:
@@ -93,6 +143,8 @@ def validate_golden(doc: Any) -> list[str]:
             errors.append(f"{where}: startMs must be before endMs")
         if item.get("winner") not in WINNERS:
             errors.append(f"{where}: winner must be one of {', '.join(WINNERS)}")
+        elif version == 2:
+            errors.extend(_rally_errors(where, item, doc.get("shots") or []))
     if "selectedPlayer" in doc and doc["selectedPlayer"] not in PLAYERS:
         errors.append("selectedPlayer must be near or far when present")
     contact_times = {item["timeMs"] for item in doc.get("contacts") or [] if isinstance(item, dict) and _is_number(item.get("timeMs"))}
@@ -113,6 +165,87 @@ def validate_golden(doc: Any) -> list[str]:
         if doc.get("selectedPlayer") in PLAYERS and item.get("player") in PLAYERS and item["player"] != doc["selectedPlayer"]:
             errors.append(f"{where}: player must be the selectedPlayer ({doc['selectedPlayer']})")
     errors.extend(_shuttle_errors(doc.get("shuttlePoints", []), size if size_ok else None))
+    if version == 2:
+        shots = [item["timeMs"] for item in doc.get("shots") or [] if isinstance(item, dict) and _is_number(item.get("timeMs"))]
+        contacts = [item["timeMs"] for item in doc.get("contacts") or [] if isinstance(item, dict) and _is_number(item.get("timeMs"))]
+        if sorted(shots) != sorted(contacts):
+            errors.append("shots and contacts must hold the same hit times, one shot per contact")
+        if "checked" in doc:
+            errors.extend(_checked_errors(doc["checked"]))
+    return errors
+
+
+def _hit_errors(where: str, item: dict[str, Any]) -> list[str]:
+    """A version 2 hit: who hit it, its name as written, its marks and where it came from."""
+    errors = []
+    if not isinstance(item.get("name"), str):
+        errors.append(f"{where}: name must be a string (empty when not named)")
+    if item.get("hitter") not in PLAYERS:
+        errors.append(f"{where}: hitter must be near or far")
+    marks = item.get("marks")
+    if not isinstance(marks, dict) or sorted(marks) != sorted(MARKS) or not all(value is None or isinstance(value, bool) for value in marks.values()):
+        errors.append(f"{where}: marks must give {', '.join(MARKS)}, each true, false or null")
+    if item.get("source") not in SOURCES:
+        errors.append(f"{where}: source must be one of {', '.join(SOURCES)}")
+    return errors
+
+
+def _rally_errors(where: str, rally: dict[str, Any], shots: list[Any]) -> list[str]:
+    """A version 2 rally: the hit that ended it and how, why, where it turned, and notes; the
+    winner must follow from the end."""
+    errors = []
+    hitter_at = {shot["timeMs"]: shot.get("hitter") for shot in shots if isinstance(shot, dict) and _is_number(shot.get("timeMs"))}
+    end, how = rally.get("end"), None
+    if end is not None:
+        if not isinstance(end, dict) or end.get("timeMs") not in hitter_at:
+            errors.append(f"{where}: end must be null or name a labelled hit by its timeMs")
+            end = None
+        elif end.get("how") is not None and end["how"] not in HOWS:
+            errors.append(f"{where}: end how must be {', '.join(HOWS)} or null (not seen)")
+        else:
+            how = end.get("how")
+    reason = rally.get("reason")
+    if reason is not None and reason not in REASONS.get(how, ()):
+        errors.append(f"{where}: reason {reason!r} does not fit how the rally ended ({how or 'not seen'})")
+    if end is not None and hitter_at[end["timeMs"]] in PLAYERS:
+        expected = winner_of(hitter_at[end["timeMs"]], how)
+        if rally["winner"] != expected:
+            errors.append(f"{where}: winner must be {expected}, from the end")
+    turn = rally.get("turn")
+    if turn is not None and turn != "none" and turn not in hitter_at:
+        errors.append(f"{where}: turn must be null (not said), none or a labelled hit's timeMs")
+    if not isinstance(rally.get("notes", ""), str):
+        errors.append(f"{where}: notes must be a string")
+    return errors
+
+
+def _checked_errors(checked: Any) -> list[str]:
+    """What a checked file adds: the analysis it was checked against, the disagreements listed with
+    what the labeller did about each, and every change made after the analysis was seen."""
+    if not isinstance(checked, dict):
+        return ["checked must be an object"]
+    errors = []
+    analysis = checked.get("analysis")
+    if not isinstance(analysis, dict) or not isinstance(analysis.get("file"), str) or not analysis["file"]:
+        errors.append("checked.analysis.file must name the analysis file")
+    if not isinstance(analysis, dict) or not isinstance(analysis.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", analysis["sha256"]):
+        errors.append("checked.analysis.sha256 must be 64 lowercase hex digits")
+    for key in ("listed", "changes"):
+        items = checked.get(key)
+        if not isinstance(items, list):
+            errors.append(f"checked.{key} must be a list")
+            continue
+        for index, item in enumerate(items):
+            where = f"checked.{key}[{index}]"
+            if not isinstance(item, dict):
+                errors.append(f"{where} must be an object")
+                continue
+            if item.get("field") not in FIELDS:
+                errors.append(f"{where}: field must be one of {', '.join(FIELDS)}")
+            if item.get("timeMs") is not None and not _is_number(item.get("timeMs")):
+                errors.append(f"{where}: timeMs must be a number or null")
+            if key == "listed" and item.get("outcome") not in OUTCOMES:
+                errors.append(f"{where}: outcome must be one of {', '.join(OUTCOMES)}")
     return errors
 
 

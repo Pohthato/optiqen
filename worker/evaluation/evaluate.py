@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from evaluation.golden import GOLDEN_SHOT_LABELS, keypoint_frame, load_golden_dir
+from evaluation.golden import GOLDEN_SHOT_LABELS, keypoint_frame, load_golden_dir, shot_label
 from evaluation.metrics import macro_f1, match_events
 from geometry.calibrate import solve_camera
 from geometry.quality import assess_geometry
@@ -69,7 +69,7 @@ def _shot_labels(golden: dict[str, Any], result: dict[str, Any]) -> tuple[list[s
         [shot["timeMs"] for shot in predicted_shots], [shot["timeMs"] for shot in truth_shots], SHOT_MATCH_TOLERANCE_MS
     )
     matched = {truth_index: predicted_index for predicted_index, truth_index in match.pairs}
-    y_true = [shot["label"] for shot in truth_shots]
+    y_true = [shot_label(shot) for shot in truth_shots]
     y_pred: list[str] = []
     for truth_index in range(len(truth_shots)):
         predicted_index = matched.get(truth_index)

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from evaluation.golden import COCO_JOINTS, GOLDEN_SHOT_LABELS, keypoint_frame, load_golden_dir, validate_golden
+from evaluation.golden import COCO_JOINTS, GOLDEN_SHOT_LABELS, keypoint_frame, labels_for, load_golden_dir, shot_label, validate_golden, winner_of
 
 VALID = {
     "schemaVersion": 1,
@@ -39,7 +39,7 @@ class ValidateGoldenTests(unittest.TestCase):
 
     def test_reports_each_kind_of_problem(self):
         cases = {
-            "schemaVersion": corrupted(schemaVersion=2),
+            "schemaVersion": corrupted(schemaVersion=3),
             "clipId": corrupted(clipId=" "),
             "sourceFps": corrupted(sourceFps=0),
             "imageSize": corrupted(imageSize=[1920]),
@@ -174,6 +174,85 @@ class LoadGoldenDirTests(unittest.TestCase):
             message = str(raised.exception)
             self.assertIn("b.json", message)
             self.assertIn("c.json", message)
+
+
+V2 = {
+    "schemaVersion": 2,
+    "clipId": "Clip 11",
+    "sourceFps": 30,
+    "imageSize": [1920, 1080],
+    "courtKeypoints": [],
+    "contacts": [{"timeMs": 1170}, {"timeMs": 1820}],
+    "shots": [
+        {"timeMs": 1170, "hitter": "far", "name": "serve", "marks": {"cross": None, "backhand": None, "jump": None}, "source": "sound", "landing": None},
+        {"timeMs": 1820, "hitter": "near", "name": "half dive block", "marks": {"cross": True, "backhand": False, "jump": None}, "source": "added", "landing": None},
+    ],
+    "rallies": [{"startMs": 570, "endMs": 3320, "winner": "near", "end": {"timeMs": 1820, "how": "in"}, "reason": "winner", "turn": None, "notes": ""}],
+    "checked": {
+        "analysis": {"file": "Clip 11.analysis.json", "sha256": "0" * 64},
+        "listed": [{"field": "name", "timeMs": 1820, "mine": "half dive block", "theirs": "net", "outcome": "kept"}],
+        "changes": [{"timeMs": 1820, "field": "marks.cross", "before": None, "after": True, "analysisSaid": "cross"}],
+    },
+}
+
+
+def v2(change):
+    doc = copy.deepcopy(V2)
+    change(doc)
+    return doc
+
+
+class VersionTwoTests(unittest.TestCase):
+    def test_a_version_2_document_is_valid(self):
+        self.assertEqual(validate_golden(V2), [])
+        self.assertEqual(validate_golden(v2(lambda d: d.pop("checked"))), [])
+        self.assertEqual(validate_golden(v2(lambda d: d["rallies"][0].update(end=None, reason=None, winner="unknown", turn="none"))), [])
+
+    def test_version_2_errors(self):
+        cases = [
+            (lambda d: d["shots"][0].update(name=3), "name"),
+            (lambda d: d["shots"][0].pop("hitter"), "hitter"),
+            (lambda d: d["shots"][0]["marks"].update(cross=1), "marks"),
+            (lambda d: d["shots"][0]["marks"].pop("jump"), "marks"),
+            (lambda d: d["shots"][0].update(source="guess"), "source"),
+            (lambda d: d["shots"][0].update(timeMs=1100), "contact"),
+            (lambda d: d["rallies"][0]["end"].update(timeMs=1500), "end"),
+            (lambda d: d["rallies"][0]["end"].update(how="long"), "how"),
+            (lambda d: d["rallies"][0].update(reason="forced"), "reason"),
+            (lambda d: d["rallies"][0].update(winner="far"), "winner"),
+            (lambda d: d["rallies"][0].update(turn=999), "turn"),
+            (lambda d: d["checked"]["analysis"].update(sha256="abc"), "sha256"),
+            (lambda d: d["checked"]["listed"][0].update(outcome="maybe"), "outcome"),
+            (lambda d: d["checked"]["listed"][0].update(field="colour"), "field"),
+            (lambda d: d["checked"]["changes"][0].update(field="colour"), "field"),
+            (lambda d: d.update(schemaVersion=3), "schemaVersion"),
+        ]
+        for change, word in cases:
+            errors = validate_golden(v2(change))
+            with self.subTest(word=word, errors=errors):
+                self.assertTrue(any(word in error for error in errors))
+
+    def test_the_end_says_who_won(self):
+        self.assertEqual([winner_of("near", "in"), winner_of("near", "net"), winner_of("far", "out"), winner_of("far", None)], ["near", "far", "near", "unknown"])
+
+    def test_a_shots_label_is_given_or_comes_from_its_name(self):
+        self.assertEqual(shot_label({"timeMs": 0, "label": "drop"}), "drop")
+        self.assertEqual(shot_label({"timeMs": 0, "name": "cross push/lift"}), "push")
+        self.assertEqual(shot_label({"timeMs": 0, "name": "backhand cut off cross"}), "other")
+
+
+class NameTests(unittest.TestCase):
+    def test_names_stand_for_the_labels_they_may_be(self):
+        self.assertEqual(labels_for("cross push/lift"), ("push", "lift"))
+        self.assertEqual(labels_for("lift/push"), ("push", "lift"))
+        self.assertEqual(labels_for("backhand cut off cross"), ())
+        self.assertEqual(labels_for("jump out stop drop: into the net"), ("drop",))
+        self.assertEqual(labels_for("cross flat slice/drop"), ("drop",))
+        self.assertEqual(labels_for("net from low"), ("net",))
+        self.assertEqual(labels_for("lift from low"), ("lift",))
+        self.assertEqual(labels_for("long net"), ("net",))
+        self.assertEqual(labels_for("backhand save clear"), ("clear",))
+        self.assertEqual(labels_for("waved at the crowd"), ())
 
 
 class GoldenGuideTests(unittest.TestCase):
