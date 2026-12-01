@@ -33,7 +33,10 @@
   const HOWS = ["in", "out", "net"];
   const REASONS = { in: ["winner", "let in"], out: ["forced", "unforced"], net: ["forced", "unforced"] };
   const FIELDS = ["hit", "hitter", "name", "marks.cross", "marks.backhand", "marks.jump", "end", "reason", "turn"];
+  const RALLY_FIELDS = ["end", "reason", "turn"];
   const OUTCOMES = ["kept", "changed", "cantTell"];
+  // A labelled hit and a found one are the same hit this close together, as hand_labels.py.
+  const MATCH_TOLERANCE_MS = 250;
   // The scored names a written name may be, from the first of these words it contains.
   const NAME_WORDS = [
     ["cut", []],
@@ -197,6 +200,78 @@
     }
   }
 
+  // ---- The change log: once the blind labels are frozen, every edit to a field is logged ----
+
+  const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const copy = value => (value === undefined ? null : JSON.parse(JSON.stringify(value)));
+
+  /** What the blind labels said for a field of a hit, or of the rally; has is false for a hit they lack. */
+  function blindValue(blind, field, timeMs) {
+    if (field === "hit") return { has: true, value: blind.shots.some(shot => shot.timeMs === timeMs) };
+    if (RALLY_FIELDS.includes(field)) return { has: true, value: blind.rallies[0][field] ?? null };
+    const shot = blind.shots.find(item => item.timeMs === timeMs);
+    if (!shot) return { has: false };
+    return { has: true, value: field.startsWith("marks.") ? shot.marks[field.slice("marks.".length)] : shot[field] };
+  }
+
+  /** The answer of the disagreement being looked at, when a change is to its field and hit. */
+  function analysisSaid(frozen, field, timeMs) {
+    const item = frozen.active === null ? undefined : frozen.listed[frozen.active];
+    if (!item || item.field !== field) return null;
+    if (item.timeMs === null || timeMs === null) return item.timeMs === timeMs ? item.theirs : null;
+    const same = field === "hit" ? Math.abs(item.timeMs - timeMs) <= MATCH_TOLERANCE_MS : item.timeMs === timeMs;
+    return same ? item.theirs : null;
+  }
+
+  /**
+   * One entry per field and hit (timeMs null for the rally), from what the blind labels said (for a
+   * hit added since, the value before its first edit) to the value now; an edit back removes it.
+   */
+  function logChange(state, timeMs, field, before, after) {
+    const frozen = state.frozen;
+    if (!frozen) return;
+    const said = analysisSaid(frozen, field, timeMs);
+    let index = frozen.changes.length - 1;
+    while (index >= 0 && !(frozen.changes[index].field === field && frozen.changes[index].timeMs === timeMs)) index -= 1;
+    if (index >= 0) {
+      const change = frozen.changes[index];
+      if (sameValue(change.before, after)) frozen.changes.splice(index, 1);
+      else Object.assign(change, { after: copy(after), analysisSaid: said ?? change.analysisSaid });
+      return;
+    }
+    const blind = blindValue(frozen.blind, field, timeMs);
+    const start = blind.has ? blind.value : before;
+    if (!sameValue(start, after)) frozen.changes.push({ timeMs, field, before: copy(start), after: copy(after), analysisSaid: copy(said) });
+  }
+
+  const hittersOf = state => new Map(state.contacts.map(contact => [contact.timeMs, contact.hitter]));
+
+  /** Hitters that settling re-alternated. */
+  function logHitters(state, before) {
+    if (!state.frozen) return;
+    for (const contact of state.contacts) {
+      const was = before.get(contact.timeMs);
+      if (was !== undefined && was !== contact.hitter) logChange(state, contact.timeMs, "hitter", was, contact.hitter);
+    }
+  }
+
+  /** A hit's own fields against the blind labels' hit at the same time, when they had one. */
+  function logHitFields(state, contact) {
+    if (!state.frozen || !blindValue(state.frozen.blind, "name", contact.timeMs).has) return;
+    logChange(state, contact.timeMs, "hitter", null, contact.hitter);
+    logChange(state, contact.timeMs, "name", null, contact.name);
+    for (const mark of MARKS) logChange(state, contact.timeMs, `marks.${mark}`, null, contact.marks[mark]);
+  }
+
+  const rallyFieldsOf = rally => ({ end: copy(rally.end), reason: rally.reason, turn: rally.turn });
+
+  function logRallyFields(state, before, rally) {
+    for (const field of RALLY_FIELDS) {
+      const after = field === "end" ? copy(rally.end) : rally[field];
+      if (!sameValue(before[field], after)) logChange(state, null, field, before[field], after);
+    }
+  }
+
   /** The scored names a written name counts as, as Python's labels_for: [] when it is not scored. */
   function labelsFor(name) {
     const words = String(name).toLowerCase().split(/[:,(]/)[0].trim().split(/\s+/).join(" ");
@@ -215,49 +290,74 @@
     const time = Math.round(finite(timeMs, "Contact time"));
     const existing = state.contacts.findIndex(contact => Math.abs(contact.timeMs - time) <= MERGE_WINDOW_MS);
     if (existing >= 0) return existing;
+    const hitters = hittersOf(state);
     const contact = { timeMs: time, hitter: state.server, hitterSet: false, name: "", marks: noMarks(), source };
     nameHit(contact, name);
     state.contacts.push(contact);
     state.contacts.sort((a, b) => a.timeMs - b.timeMs);
     settle(state);
+    logChange(state, time, "hit", false, true);
+    logHitters(state, hitters);
+    logHitFields(state, contact);
     return state.contacts.indexOf(contact);
   }
 
   function setServer(state, hitter) {
     checkPlayer(hitter);
+    const hitters = hittersOf(state);
     state.server = hitter;
     settle(state);
+    logHitters(state, hitters);
   }
 
   function setHitter(state, index, hitter) {
     checkPlayer(hitter);
     const contact = contactAt(state, index);
+    const hitters = hittersOf(state);
     contact.hitter = hitter;
     contact.hitterSet = true;
     settle(state);
+    logHitters(state, hitters);
   }
 
   function setName(state, index, name) {
-    nameHit(contactAt(state, index), name);
+    const contact = contactAt(state, index);
+    const before = { name: contact.name, ...contact.marks };
+    nameHit(contact, name);
+    logChange(state, contact.timeMs, "name", before.name, contact.name);
+    for (const mark of MARKS) if (before[mark] !== contact.marks[mark]) logChange(state, contact.timeMs, `marks.${mark}`, before[mark], contact.marks[mark]);
   }
 
   /** Not said, then yes, then no, then not said again. */
   function cycleMark(state, index, mark) {
     if (!MARKS.includes(mark)) throw new Error(`Unknown mark: ${mark}`);
-    const marks = contactAt(state, index).marks;
-    marks[mark] = marks[mark] === null ? true : marks[mark] === true ? false : null;
+    const contact = contactAt(state, index);
+    const before = contact.marks[mark];
+    contact.marks[mark] = before === null ? true : before === true ? false : null;
+    logChange(state, contact.timeMs, `marks.${mark}`, before, contact.marks[mark]);
   }
 
-  /** Deleting a hit also drops its pose, and any rally end or turn on it. */
+  /**
+   * Deleting a hit also drops its pose, and any rally end or turn on it. Once frozen, the hit is
+   * logged as removed and the log forgets its own fields: added back, it is compared afresh.
+   */
   function removeContact(state, index) {
+    const hitters = hittersOf(state);
     const [removed] = state.contacts.splice(index, 1);
     if (!removed) return;
     if (state.poses) delete state.poses[String(removed.timeMs)];
-    for (const rally of state.rallies) {
+    const rallies = state.rallies.map(rally => {
+      const before = rallyFieldsOf(rally);
       if (rally.end && rally.end.timeMs === removed.timeMs) Object.assign(rally, { end: null, reason: null, winner: "unknown" });
       if (rally.turn === removed.timeMs) rally.turn = null;
-    }
+      return before;
+    });
     settle(state);
+    if (!state.frozen) return;
+    state.frozen.changes = state.frozen.changes.filter(change => change.timeMs !== removed.timeMs || change.field === "hit");
+    logChange(state, removed.timeMs, "hit", true, false);
+    state.rallies.forEach((rally, i) => logRallyFields(state, rallies[i], rally));
+    logHitters(state, hitters);
   }
 
   function nearestContactIndex(state, timeMs, toleranceMs = Infinity) {
@@ -299,6 +399,7 @@
    */
   function setRallyEnd(state, index, timeMs, how) {
     const rally = rallyAt(state, index);
+    const before = rallyFieldsOf(rally);
     if (how !== null && !HOWS.includes(how)) throw new Error(`A rally ends in, out or in the net, or how is not seen; not ${how}.`);
     if (timeMs === null) {
       if (how !== null) throw new Error("Say which hit ended the rally before how it ended.");
@@ -310,13 +411,16 @@
     if (!reasonFits(rally.reason, how)) rally.reason = null;
     delete rally.confirmed;
     settle(state);
+    logRallyFields(state, before, rally);
   }
 
   function setReason(state, index, reason) {
     const rally = rallyAt(state, index);
     const how = rally.end ? rally.end.how : null;
     if (!reasonFits(reason, how)) throw new Error(`"${reason}" does not fit a rally that ended ${how === null ? "not seen" : how}.`);
+    const before = rallyFieldsOf(rally);
     rally.reason = reason;
+    logRallyFields(state, before, rally);
   }
 
   /** Where the rally turned: null when not said, "none", or the time of the hit it turned on. */
@@ -325,7 +429,9 @@
     if (turn !== null && turn !== "none" && !state.contacts.some(contact => contact.timeMs === turn)) {
       throw new Error("A turn is not said, none, or a hit's time.");
     }
+    const before = rallyFieldsOf(rally);
     rally.turn = turn;
+    logRallyFields(state, before, rally);
   }
 
   function setNotes(state, index, text) {
@@ -1193,9 +1299,11 @@
     REASONS,
     FIELDS,
     OUTCOMES,
+    MATCH_TOLERANCE_MS,
     SOUND_LEAD_MS,
     emptyState,
     normalizeState,
+    logChange,
     labelsFor,
     addContact,
     setServer,
