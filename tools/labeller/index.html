@@ -30,7 +30,7 @@
   .meta label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
   .meta input { width: 130px; } #fps { width: 80px; }
 
-  nav.steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 12px 18px 0; }
+  nav.steps { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; padding: 12px 18px 0; }
   nav.steps button { display: flex; align-items: center; gap: 10px; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; }
   nav.steps button .num { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: var(--raised); font-weight: 700; font-size: 12px; flex: none; }
   nav.steps button b { display: block; }
@@ -40,7 +40,7 @@
   nav.steps button.done .num { background: #2c4a2a; color: var(--accent); }
 
   main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; padding: 12px 18px 24px; }
-  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } nav.steps { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } nav.steps { grid-template-columns: repeat(3, 1fr); } }
   .stage { min-width: 0; }
   #wrap { position: relative; display: inline-block; max-width: 100%; background: #000; line-height: 0; border-radius: 10px; overflow: hidden; min-height: 200px; min-width: 320px; }
   #wrap video { max-width: 100%; max-height: 62vh; display: block; }
@@ -84,6 +84,12 @@
   .rally .sub > span:first-child { width: 58px; color: var(--muted); font-size: 12px; }
   .rally input { flex: 1; }
   .mark-no { color: var(--danger); }
+  .check-item { padding: 8px 4px; border-top: 1px solid var(--line); }
+  .check-item.active { background: rgba(183,250,89,.08); }
+  .check-item .sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+  .check-item .sub > span:first-child { width: 58px; color: var(--muted); font-size: 12px; }
+  #check-list { max-height: 420px; overflow: auto; }
+  #check-active { display: none; margin: 0 0 12px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; font-size: 13px; }
   #analysis-command code { display: block; padding: 8px; border-radius: 8px; background: var(--raised); color: var(--ink); font: 12px ui-monospace, monospace; user-select: all; word-break: break-all; }
   .chip { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--raised); color: var(--muted); }
   .chip.ok { background: #2c4a2a; color: var(--accent); }
@@ -116,6 +122,7 @@
   <button data-step="rallies"><span class="num">3</span><span><b>Rallies</b><small id="progress-rallies"></small></span></button>
   <button data-step="body"><span class="num">4</span><span><b>Body</b><small id="progress-body"></small></span></button>
   <button data-step="shuttle"><span class="num">5</span><span><b>Shuttle</b><small id="progress-shuttle"></small></span></button>
+  <button data-step="check"><span class="num">6</span><span><b>Check</b><small id="progress-check"></small></span></button>
 </nav>
 
 <main>
@@ -141,6 +148,7 @@
   </section>
 
   <aside class="panel">
+    <div id="check-active"></div>
     <section data-panel="court">
       <h2>Court points</h2>
       <p class="hint">Pause on a frame where the court is clear. Click the <b>four corners of the singles court</b> &mdash; the name to click is shown below &mdash; then press <b>Propose the rest</b> and fix any point by dragging it.</p>
@@ -187,6 +195,21 @@
       <p id="shuttle-status" class="muted"></p>
     </section>
 
+    <section data-panel="check">
+      <h2>Check against the analysis</h2>
+      <div id="check-blind">
+        <p class="hint">Finish the hits and the rally first: nothing from the analysis shows until your labels are saved and locked. <b>Freeze</b> saves them as the blind labels; from then on every edit is logged against them.</p>
+        <div class="row"><button id="freeze" class="btn primary">Freeze blind labels</button></div>
+      </div>
+      <div id="check-frozen">
+        <p class="hint">The blind labels are saved and locked. Every edit from now on goes to the checked copy and is logged.</p>
+        <div class="row"><label class="btn">Load analysis<input id="analysis-file" type="file" accept=".json,application/json" hidden></label><button id="save-checked" class="btn primary">Save checked labels</button></div>
+        <p id="check-summary" class="hint"></p>
+        <div id="check-list"></div>
+        <div class="row" style="margin-top:12px"><button id="start-over" class="btn ghost small">Start over</button></div>
+      </div>
+    </section>
+
     <details class="keys">
       <summary>All keyboard shortcuts</summary>
       <dl>
@@ -208,10 +231,12 @@
 </main>
 
 <script src="labeller-core.js"></script>
+<script src="labeller-check.js"></script>
 <script>
 (() => {
   "use strict";
   const C = window.LabellerCore;
+  const K = window.LabellerCheck;
   const $ = id => document.getElementById(id);
   const video = $("video");
   const overlay = $("overlay");
@@ -225,6 +250,9 @@
   const SHOT_KEY = label => (label === "other" ? "0" : String(C.SHOT_LABELS.indexOf(label) + 1));
   const shotColor = name => SHOT_COLORS[C.labelsFor(name)[0] ?? "other"];
   const HOW_CHOICES = [["in", "in"], ["out", "out"], ["net", "into the net"], [null, "not seen"]];
+  const FIELD_NAMES = { hit: "Hit", hitter: "Hitter", name: "Name", "marks.cross": "Cross", "marks.backhand": "Backhand", "marks.jump": "Jump", end: "End", reason: "Why", turn: "Turned" };
+  const MARK_NO = { cross: "straight", backhand: "forehand", jump: "no jump" };
+  const OUTCOME_NAMES = { kept: "kept", changed: "changed", cantTell: "can't tell" };
   const CORNERS = ["back0_sl", "back0_sr", "back1_sr", "back1_sl"];
   const POSE_SCRIPTS = [
     "https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core@4.22.0/dist/tf-core.min.js",
@@ -501,6 +529,7 @@
       rallies: `${state.rallies.length} rallies`,
       body: state.selectedPlayer ? `${posesDone} / ${contacts} poses` : "choose a player",
       shuttle: `${shuttleDone} / ${shuttleFrames.length} frames`,
+      check: !state.frozen ? "not frozen" : !state.frozen.analysis ? "load the analysis" : `${resolvedCount()} / ${state.frozen.listed.length} checked`,
     };
     const done = {
       court: Object.keys(state.keypoints).length >= 6,
@@ -508,6 +537,7 @@
       rallies: state.rallies.length > 0 && state.rallies.every(r => r.endMs !== null && r.confirmed !== false && r.end !== null),
       body: contacts > 0 && posesDone === contacts,
       shuttle: shuttleFrames.length > 0 && shuttleDone === shuttleFrames.length,
+      check: Boolean(state.frozen && state.frozen.analysis) && resolvedCount() === state.frozen.listed.length,
     };
     document.querySelectorAll("#steps button").forEach(button => {
       const name = button.dataset.step;
@@ -593,7 +623,7 @@
         `${unchecked ? ' <span class="chip">check</span>' : ""}</span>` +
         `<button class="btn small ghost" data-bound="start" data-rally="${index}" title="Start this rally at the current frame">start</button>` +
         `<button class="btn small ghost" data-bound="end" data-rally="${index}" title="End this rally at the current frame">end</button>` +
-        `<button class="x" data-remove-rally="${index}" title="Delete">&times;</button></div>` +
+        `${state.frozen ? "" : `<button class="x" data-remove-rally="${index}" title="Delete">&times;</button>`}</div>` +
         `<div class="sub"><span>Ended on</span><select data-end-hit="${index}">${option("", "not said", !rally.end)}${hitOptions(rally.end ? rally.end.timeMs : null)}</select></div>` +
         `<div class="sub"><span>How</span>${HOW_CHOICES.map(([value, text]) => choice("how", value, text, how === value)).join("")}</div>` +
         `<div class="sub"><span>Why</span>${reasons.length ? [...reasons, null].map(r => choice("reason", r, r ?? "not sure", rally.reason === r)).join("") : '<span class="muted">once how it ended is seen</span>'}</div>` +
@@ -615,6 +645,112 @@
     }
   }
 
+  // ---------- check ----------
+  const resolvedCount = () => (state.frozen ? state.frozen.listed.filter(item => item.outcome !== null).length : 0);
+  const seconds = ms => `${(ms / 1000).toFixed(2)} s`;
+
+  /** One side's answer to a disagreement, in words. */
+  function answer(field, value) {
+    if (value === null || value === undefined) return "not said";
+    if (field === "hit") return value ? "a hit" : "no hit";
+    if (field === "name") return `${value} (${C.labelsFor(value).join(" or ") || "not scored"})`;
+    if (field.startsWith("marks.")) {
+      const mark = field.slice("marks.".length);
+      return value ? mark : MARK_NO[mark];
+    }
+    if (field === "end") return `${value.how === null ? "not seen" : value.how === "net" ? "into the net" : value.how} after the hit at ${seconds(value.timeMs)}`;
+    if (field === "turn") return value === "none" ? "no turn" : typeof value === "number" ? `at the hit at ${seconds(value)}` : value;
+    return String(value);
+  }
+
+  /** The analysis's chances: the likeliest few names or ends, or the chance of a mark. */
+  function chances(p) {
+    if (p === null || p === undefined) return "";
+    if (typeof p === "number") return ` · chance ${p.toFixed(2)}`;
+    return " · " + Object.entries(p).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, value]) => `${name} ${value.toFixed(2)}`).join(", ");
+  }
+
+  /** Where a disagreement happens: its hit, or for the rally the hit it ended or turned on. */
+  function itemTimeMs(item) {
+    if (item.timeMs !== null) return item.timeMs;
+    if (item.field === "turn" && typeof item.mine === "number") return item.mine;
+    const rally = state.rallies[0];
+    return rally && rally.end ? rally.end.timeMs : null;
+  }
+
+  function seekToItem(item) {
+    const time = itemTimeMs(item);
+    if (time !== null) seekToMs(Math.max(0, time - (3 * 1000) / fps()));
+  }
+
+  /** Whether the log holds a change to this disagreement's field and hit. */
+  function changedFor(item) {
+    return state.frozen.changes.some(change => change.field === item.field && (item.timeMs === null
+      ? change.timeMs === null
+      : item.field === "hit" ? change.timeMs !== null && Math.abs(change.timeMs - item.timeMs) <= C.MATCH_TOLERANCE_MS : change.timeMs === item.timeMs));
+  }
+
+  function renderCheck() {
+    const frozen = state.frozen;
+    $("check-blind").style.display = frozen ? "none" : "";
+    $("check-frozen").style.display = frozen ? "" : "none";
+    const active = frozen && frozen.active !== null ? frozen.listed[frozen.active] : null;
+    $("check-active").style.display = active && step !== "check" ? "block" : "none";
+    if (active) {
+      $("check-active").innerHTML = `Changing <b>${FIELD_NAMES[active.field]}</b>${active.timeMs !== null ? ` at ${seconds(active.timeMs)}` : ""}: the analysis says ${C.escapeHtml(answer(active.field, active.theirs))}. ` +
+        `<button class="btn small primary" data-check-done>Done</button> <button class="btn small ghost" data-check-back>Back to the list</button>`;
+    }
+    $("save-checked").disabled = !frozen || !frozen.analysis;
+    if (!frozen) return;
+    if (!frozen.analysis) {
+      $("check-summary").textContent = "Load the clip's analysis file to see where it disagrees with your labels.";
+      $("check-list").innerHTML = "";
+      return;
+    }
+    const listed = frozen.listed.length;
+    $("check-summary").textContent = listed
+      ? `${resolvedCount()} of ${listed} disagreement(s) with ${frozen.analysis.file} checked. Click one to see its moment.`
+      : `No disagreements with ${frozen.analysis.file}.`;
+    $("check-list").innerHTML = frozen.listed.map((item, index) => {
+      const outcome = item.outcome ? `<span class="chip ok">${OUTCOME_NAMES[item.outcome]}</span>` : '<span class="chip">to check</span>';
+      const value = item.field === "turn"
+        ? `<div class="sub"><span>By value</span>${C.escapeHtml(answer("turn", item.valueAt ?? "too close to call"))}</div>`
+        : "";
+      return `<div class="check-item${frozen.active === index ? " active" : ""}" data-item="${index}">` +
+        `<div class="row" style="margin:0;cursor:pointer" data-seek-item="${index}"><b class="grow">${FIELD_NAMES[item.field]}${item.timeMs !== null ? ` · ${seconds(item.timeMs)}` : ""}</b>${outcome}</div>` +
+        `<div class="sub"><span>You</span>${C.escapeHtml(answer(item.field, item.mine))}</div>` +
+        `<div class="sub"><span>Analysis</span>${C.escapeHtml(answer(item.field, item.theirs) + chances(item.p))}</div>${value}` +
+        `<div class="sub"><span></span><button class="btn small ghost" data-outcome="kept" data-index="${index}">Keep mine</button>` +
+        `<button class="btn small ghost" data-change="${index}">Change mine</button>` +
+        `<button class="btn small ghost" data-outcome="cantTell" data-index="${index}">Can't tell</button></div></div>`;
+    }).join("");
+  }
+
+  /** Change mine: the Hits or Rallies panel opens on the disagreement until it is marked done. */
+  function changeItem(index) {
+    const item = state.frozen.listed[index];
+    K.setActive(state, index);
+    step = item.timeMs === null ? "rallies" : "hits";
+    selectedContact = item.timeMs === null ? -1 : C.nearestContactIndex(state, item.timeMs, item.field === "hit" ? C.MATCH_TOLERANCE_MS : 0);
+    seekToItem(item);
+    say(item.field === "hit" && !item.mine ? "Step to the frame of the hit and press C to add it, then Done." : "Change it here, then press Done.");
+  }
+
+  function finishItem() {
+    const frozen = state.frozen;
+    const index = frozen.active;
+    const changed = changedFor(frozen.listed[index]);
+    K.resolve(state, index, changed ? "changed" : "kept");
+    K.setActive(state, null);
+    step = "check";
+    say(changed ? "Marked changed." : "Nothing changed there, so it is marked kept.");
+  }
+
+  function currentWarnings() {
+    if (!state.frozen || !state.frozen.analysis) return C.buildGolden(state).warnings;
+    try { return K.buildChecked(state).warnings; } catch (error) { return [error.message]; }
+  }
+
   /** Redraw everything; `keep` names a panel being typed in, which must not be rebuilt under the cursor. */
   function render(keep = null) {
     renderSteps();
@@ -622,9 +758,10 @@
     if (keep !== "hits") renderHits();
     if (keep !== "rallies") renderRallies();
     renderBody();
+    renderCheck();
     drawOverlay();
     drawTimeline();
-    $("warnings").innerHTML = C.buildGolden(state).warnings.map(w => `<li>${C.escapeHtml(w)}</li>`).join("");
+    $("warnings").innerHTML = currentWarnings().map(w => `<li>${C.escapeHtml(w)}</li>`).join("");
     persist();
   }
 
@@ -729,6 +866,7 @@
 
   // ---------- rallies ----------
   function toggleRally() {
+    if (state.frozen) throw new Error("The clip's one rally is locked in; change how it ended in the Rallies step.");
     if (state.rallies.some(rally => rally.endMs === null)) C.endRally(state, currentMs());
     else C.startRally(state, currentMs());
     render();
@@ -1080,6 +1218,7 @@
   });
 
   $("suggest-rallies").addEventListener("click", () => {
+    if (state.frozen) { say("The clip's one rally is locked in; change how it ended below.", true); return; }
     const added = C.applyRallySuggestions(state, durationMs());
     say(added ? `Suggested ${added} rallies. Check each and say how it ended.` : (state.contacts.length ? "No new rallies to suggest." : "Label hits first (step 2)."), !added && !state.contacts.length);
     render();
@@ -1126,6 +1265,82 @@
     if (index === undefined) return;
     C.setNotes(state, Number(index), event.target.value);
     render("rallies");
+  });
+
+  // ---------- check ----------
+  $("freeze").addEventListener("click", () => {
+    const clipId = $("clip-id").value.trim();
+    if (!clipId) { say("Enter a clip ID first.", true); return; }
+    persist();
+    const { doc, warnings } = C.buildGolden(state);
+    try { K.freeze(state, doc); } catch (error) { say(error.message, true); return; }
+    download(`${clipId}.labels.json`, JSON.stringify(doc, null, 2));
+    savedClip = clipId;
+    say(`Saved and locked ${clipId}.labels.json${warnings.length ? `, with ${warnings.length} thing(s) unfinished` : ""}. Now load the clip's analysis.`);
+    render();
+  });
+  $("analysis-file").addEventListener("change", async event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      if (!videoFile) throw new Error("open the clip's video first.");
+      if (resolvedCount() && !window.confirm("Loading an analysis starts the list again: what you did about each disagreement is cleared (the change log stays). Go on?")) return;
+      const bytes = await file.arrayBuffer();
+      const analysis = JSON.parse(new TextDecoder().decode(bytes));
+      const problem = K.analysisProblem(analysis, videoFile.name);
+      if (problem && problem.blocking) throw new Error(problem.message);
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      const sha256 = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+      K.startChecking(state, file.name, sha256, K.disagreements(state.frozen.blind, analysis));
+      step = "check";
+      say(problem ? problem.message : `Loaded ${file.name}: ${state.frozen.listed.length} disagreement(s) to check.`);
+      render();
+    } catch (error) { say(`Could not load the analysis: ${error.message}`, true); }
+  });
+  $("save-checked").addEventListener("click", () => {
+    try {
+      const { doc, warnings } = K.buildChecked(state);
+      const name = `${doc.clipId}.checked.json`;
+      download(name, JSON.stringify(doc, null, 2));
+      say(warnings.length ? `Saved ${name} with ${warnings.length} thing(s) to know about; see below.` : `Saved ${name}.`);
+      render();
+    } catch (error) { say(error.message, true); }
+  });
+  $("check-list").addEventListener("click", event => {
+    const target = event.target.closest("button, [data-seek-item]");
+    const data = target ? target.dataset : {};
+    try {
+      if (data.seekItem !== undefined) { seekToItem(state.frozen.listed[Number(data.seekItem)]); return; }
+      if (data.outcome !== undefined) {
+        const index = Number(data.index);
+        if (state.frozen.active === index) K.setActive(state, null);
+        K.resolve(state, index, data.outcome);
+      } else if (data.change !== undefined) changeItem(Number(data.change));
+      else return;
+    } catch (error) { say(error.message, true); }
+    render();
+  });
+  $("check-active").addEventListener("click", event => {
+    if (event.target.closest("[data-check-done]")) finishItem();
+    else if (event.target.closest("[data-check-back]")) { K.setActive(state, null); step = "check"; }
+    else return;
+    render();
+  });
+  $("start-over").addEventListener("click", () => {
+    if (!window.confirm("Start this clip over? Every label here and the check are cleared. Files you saved stay as they are, and Load labels brings one back.")) return;
+    const { fingerprint, clipId, imageSize } = state;
+    state = C.emptyState(clipId, fps(), imageSize);
+    state.fingerprint = fingerprint;
+    selectedContact = -1;
+    activeSuggestion = -1;
+    proposals = {};
+    showProposals = false;
+    pose = null;
+    savedClip = null;
+    step = "court";
+    say("Started over.");
+    render();
   });
 
   $("player-pick").addEventListener("click", event => {
@@ -1238,6 +1453,7 @@
     const file = event.target.files[0];
     if (!file) return;
     try {
+      if (state.frozen) throw new Error("the blind labels are locked; Start over in the Check step first.");
       const doc = JSON.parse(await file.text());
       const errors = C.validateGolden(doc);
       if (errors.length) throw new Error(`${errors.length} problem(s), first: ${errors[0]}`);
@@ -1261,6 +1477,11 @@
     const clipId = $("clip-id").value.trim();
     if (!clipId) { say("Enter a clip ID first.", true); return; }
     persist();
+    if (state.frozen) {
+      download(`${state.frozen.blind.clipId}.labels.json`, JSON.stringify(state.frozen.blind, null, 2));
+      say("Saved the blind labels as they were frozen. Save checked labels, in the Check step, saves your edits since.");
+      return;
+    }
     const { doc, warnings } = C.buildGolden(state);
     const name = `${clipId}.labels.json`;
     download(name, JSON.stringify(doc, null, 2));

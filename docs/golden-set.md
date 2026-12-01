@@ -12,8 +12,9 @@ singles rallies**, 10–60 s each, **≥ 60 fps**, covering:
 ## Files
 
 ```
-golden/<clipId>.labels.json   hand labels (this schema)
-results/<clipId>.json         the worker's job output for the same clip
+golden/<clipId>.labels.json    hand labels (this schema), tagged blind
+golden/<clipId>.checked.json   the same labels after checking them against the analysis
+results/<clipId>.json          the worker's job output for the same clip
 ```
 
 Keep the source videos outside git (they are large and private); the labels and
@@ -63,10 +64,29 @@ across the top; each shows what to do next and how far you are.
    that player's skeleton; drag any joint that is off, right-click a joint you
    can't see (hidden), `Enter` to confirm. If nobody is detected, **Place joints
    by hand** asks for each joint in turn (`H` skips one).
+5. **Shuttle** — click the shuttle on a few frames around each hit (see below).
+6. **Check** — only once the hits and the rally are done. **Freeze blind labels**
+   saves `<clipId>.labels.json` and locks it; it needs exactly one rally, since the
+   analysis takes one rally per clip. From then on every edit is logged against
+   the blind labels, and **Save labels** gives back the blind file unchanged.
+   **Load analysis** takes the clip's `.analysis.json` (one of another video is
+   refused) and lists where it disagrees with your blind labels: a hit only one
+   side has, a different hitter, a name whose scored names leave out the
+   analysis's call ("drop or lift" agrees with either), a cross, backhand or jump
+   you said yes or no to where the analysis called the other, and a different
+   end, reason or turn (with the turn by the chances of winning beside it). An
+   answer of "too close to call", or a question you left open, is not listed.
+   Click an item to see its moment, then **Keep mine**, **Can't tell**, or
+   **Change mine**, which opens the Hits or Rallies step on it until you press
+   **Done** (it counts as changed only if you changed something). Adding or
+   deleting a hit re-alternates the hitters after it, so check them. **Save
+   checked labels** downloads `<clipId>.checked.json`; items you have not
+   resolved are left out of it. **Start over** clears the clip in the labeller;
+   saved files stay as they are.
 
 **Save labels** downloads `<clipId>.labels.json`; work also autosaves in the
-browser, and **Load labels** resumes a saved file. Shuttle landing points are left
-`null` in this version.
+browser, the check included, and **Load labels** resumes a saved file. Shuttle
+landing points are left `null` in this version.
 
 ## Labelling a clip
 
@@ -138,6 +158,29 @@ browser, and **Load labels** resumes a saved file. Shuttle landing points are le
 `worker/test_golden.py` validates this example, so it cannot drift from the schema.
 Version 1 files, with one `label` per shot and only a winner per rally, still load
 in the labeller and in `evaluation.evaluate`.
+
+A checked file is the same schema plus a `checked` object: `analysis` (the analysis
+file's name and the SHA-256 of its bytes), `listed` (each disagreement resolved:
+`field`, `timeMs` or `null` for the rally, `mine`, `theirs`, and `outcome` `kept`,
+`changed` or `cantTell`) and `changes` (every edit after freezing: `timeMs`,
+`field`, `before`, `after`, and `analysisSaid`, the analysis's answer when the edit
+was made from the list, else `null`). The fields are `hit`, `hitter`, `name`,
+`marks.cross`, `marks.backhand`, `marks.jump`, `end`, `reason` and `turn`.
+
+## Scoring hand labels
+
+From `worker/`, one `labels=analysis` pair per clip:
+
+```bash
+python -m evaluation.hand_labels "Clips/Clip 11.labels.json=Clips/Clip 11.analysis.json"
+```
+
+It scores the analysis against the blind labels and, when `Clip 11.checked.json`
+sits beside them, against the checked ones too, then prints "changed after seeing
+the analysis: n of m listed, k to the analysis's answer". What you could not tell
+is left out of the checked score. Read the two lines as bounds: the blind one
+counts your own misses against the analysis, the checked one may count a doubtful
+change in its favour, and the true accuracy lies between them.
 
 ## Running the baseline
 
