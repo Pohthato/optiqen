@@ -8,7 +8,7 @@ from io import StringIO
 from pathlib import Path
 
 from evaluation.golden import winner_of
-from evaluation.hand_labels import checked_beside, main, match_clip, read_label_file, score_rally, summarise
+from evaluation.hand_labels import ClipLabels, _changes, checked_beside, main, match_clip, read_label_file, score_rally, summarise
 
 
 def shot(time_ms, hitter, name, cross=None, backhand=None, jump=None):
@@ -253,6 +253,16 @@ class ScoreTests(unittest.TestCase):
         clip = report["clips"]["Clip 3"]
         self.assertEqual((clip["blind"]["names"]["found"]["right"], clip["checked"]["names"]["found"]["right"]), (0, 1))
         self.assertEqual(clip["changes"], {"listed": 2, "changed": 1, "toTheAnalysis": 1})
+
+    def test_a_name_changed_to_one_the_analysis_called_counts_however_it_is_written(self):
+        changes = (
+            {"timeMs": 1000, "field": "name", "before": "chop", "after": "backhand drop", "analysisSaid": "drop"},
+            {"timeMs": 2000, "field": "name", "before": "clear", "after": "lift", "analysisSaid": "drop or lift"},
+            {"timeMs": 3000, "field": "name", "before": "smash", "after": "clear", "analysisSaid": "drop"},
+            {"timeMs": 4000, "field": "hit", "before": True, "after": False, "analysisSaid": False},
+            {"timeMs": 5000, "field": "hitter", "before": "near", "after": "far", "analysisSaid": None},
+        )
+        self.assertEqual(_changes(ClipLabels("Clip 1", [], None, None, changes=changes))["toTheAnalysis"], 3)
 
 if __name__ == "__main__":
     unittest.main()

@@ -362,13 +362,24 @@ def _line(title: str, report: dict[str, Any]) -> str:
     return text
 
 
+def _to_the_analysis(change: dict[str, Any]) -> bool:
+    """Whether a change took the analysis's answer: for a name, one it scores as is among those
+    the analysis called, however it is written."""
+    said = change.get("analysisSaid")
+    if said is None:
+        return False
+    if change["field"] == "name":
+        return bool(set(labels_for(change.get("after") or "")) & set(str(said).split(" or ")))
+    return change.get("after") == said
+
+
 def _changes(labels: ClipLabels) -> dict[str, int]:
     """A checked file's disagreements listed, how many the labeller changed, and how many changes
     took the analysis's answer."""
     return {
         "listed": len(labels.listed),
         "changed": sum(item["outcome"] == "changed" for item in labels.listed),
-        "toTheAnalysis": sum(change.get("analysisSaid") is not None and change.get("after") == change["analysisSaid"] for change in labels.changes),
+        "toTheAnalysis": sum(_to_the_analysis(change) for change in labels.changes),
     }
 
 

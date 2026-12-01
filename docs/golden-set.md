@@ -69,6 +69,8 @@ across the top; each shows what to do next and how far you are.
    saves `<clipId>.labels.json` and locks it; it needs exactly one rally, since the
    analysis takes one rally per clip. From then on every edit is logged against
    the blind labels, and **Save labels** gives back the blind file unchanged.
+   Court points, poses and shuttle clicks added after freezing go only into the
+   checked file, so do the Body and Shuttle steps first.
    **Load analysis** takes the clip's `.analysis.json` (one of another video is
    refused) and lists where it disagrees with your blind labels: a hit only one
    side has, a different hitter, a name whose scored names leave out the
