@@ -1045,6 +1045,9 @@
   }
 
   function stateFromGolden(doc) {
+    if ("checked" in doc) {
+      throw new Error(`This is a checked file, made after seeing the analysis. Load the blind labels, ${doc.clipId}.labels.json, instead.`);
+    }
     const state = emptyState(doc.clipId, doc.sourceFps, doc.imageSize);
     for (const item of doc.courtKeypoints || []) {
       const point = { x: item.x, y: item.y };

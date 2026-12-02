@@ -658,7 +658,10 @@
       const mark = field.slice("marks.".length);
       return value ? mark : MARK_NO[mark];
     }
-    if (field === "end") return `${value.how === null ? "not seen" : value.how === "net" ? "into the net" : value.how} after the hit at ${seconds(value.timeMs)}`;
+    if (field === "end") {
+      const how = value.how === null ? "not seen" : value.how === "net" ? "into the net" : value.how;
+      return `${how} after the hit at ${seconds(value.timeMs)}${C.PLAYERS.includes(value.winner) ? `, ${value.winner} won` : ""}`;
+    }
     if (field === "turn") return value === "none" ? "no turn" : typeof value === "number" ? `at the hit at ${seconds(value)}` : value;
     return String(value);
   }
@@ -681,13 +684,6 @@
   function seekToItem(item) {
     const time = itemTimeMs(item);
     if (time !== null) seekToMs(Math.max(0, time - (3 * 1000) / fps()));
-  }
-
-  /** Whether the log holds a change to this disagreement's field and hit. */
-  function changedFor(item) {
-    return state.frozen.changes.some(change => change.field === item.field && (item.timeMs === null
-      ? change.timeMs === null
-      : item.field === "hit" ? change.timeMs !== null && Math.abs(change.timeMs - item.timeMs) <= C.MATCH_TOLERANCE_MS : change.timeMs === item.timeMs));
   }
 
   function renderCheck() {
@@ -739,16 +735,15 @@
   function finishItem() {
     const frozen = state.frozen;
     const index = frozen.active;
-    const changed = changedFor(frozen.listed[index]);
-    K.resolve(state, index, changed ? "changed" : "kept");
+    const outcome = K.resolve(state, index, "changed");
     K.setActive(state, null);
     step = "check";
-    say(changed ? "Marked changed." : "Nothing changed there, so it is marked kept.");
+    say(outcome === "changed" ? "Marked changed." : "Nothing changed there, so it is marked kept.");
   }
 
   function currentWarnings() {
     if (!state.frozen || !state.frozen.analysis) return C.buildGolden(state).warnings;
-    try { return K.buildChecked(state).warnings; } catch (error) { return [error.message]; }
+    try { return K.buildChecked(state).warnings; } catch (error) { return [...C.buildGolden(state).warnings, error.message]; }
   }
 
   /** Redraw everything; `keep` names a panel being typed in, which must not be rebuilt under the cursor. */
@@ -1315,7 +1310,8 @@
       if (data.outcome !== undefined) {
         const index = Number(data.index);
         if (state.frozen.active === index) K.setActive(state, null);
-        K.resolve(state, index, data.outcome);
+        const outcome = K.resolve(state, index, data.outcome);
+        if (outcome !== data.outcome) say("You changed your labels there after freezing, so it is marked changed.");
       } else if (data.change !== undefined) changeItem(Number(data.change));
       else return;
     } catch (error) { say(error.message, true); }

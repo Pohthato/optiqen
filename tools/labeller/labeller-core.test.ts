@@ -313,6 +313,14 @@ describe("labeller core: export and import", () => {
     expect(old.rallies).toEqual([{ startMs: 0, endMs: 1500, winner: "far", end: null, reason: null, turn: null, notes: "" }]);
   });
 
+  it("refuses a checked file, which was made after seeing the analysis", () => {
+    const state = core.emptyState("Clip 9", 30, [1920, 1080]);
+    core.addContact(state, 1200, "serve");
+    const doc = core.buildGolden(state).doc;
+    doc.checked = { analysis: { file: "Clip 9.analysis.json", sha256: "0".repeat(64) }, listed: [], changes: [] };
+    expect(() => core.stateFromGolden(doc)).toThrow(/checked/);
+  });
+
   it("warns about hits with no name", () => {
     const state = freshState();
     core.addContact(state, 1000);

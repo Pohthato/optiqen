@@ -80,11 +80,13 @@ describe("labeller check: disagreements", () => {
     ]);
     const at = (field: string) => items.find((item: any) => item.field === field);
     expect(at("name")).toMatchObject({ mine: "lift", theirs: "clear", p: { clear: 0.9 } });
+    // The analysis gave cross a chance of 0.1: its answer, straight, has 0.9.
     expect(at("marks.cross")).toMatchObject({ mine: true, theirs: false });
+    expect(at("marks.cross").p).toBeCloseTo(0.9);
     expect(items[2]).toMatchObject({ mine: true, theirs: false });
     expect(items[3]).toMatchObject({ mine: false, theirs: true });
     expect(at("hitter")).toMatchObject({ mine: "near", theirs: "far" });
-    expect(at("end")).toMatchObject({ mine: { timeMs: 4000, how: "in" }, theirs: { timeMs: 4000, how: "out" } });
+    expect(at("end")).toMatchObject({ mine: { timeMs: 4000, how: "in", winner: "near" }, theirs: { timeMs: 4000, how: "out", winner: "near" } });
     expect(at("reason")).toMatchObject({ mine: "winner", theirs: "unforced" });
     expect(at("turn")).toMatchObject({ mine: 3000, theirs: "none", value: ANALYSIS.summary.valueTurn });
   });
@@ -98,6 +100,17 @@ describe("labeller check: disagreements", () => {
     analysis.summary.end.call = "too close to call";
     const fields = check.disagreements(core.buildGolden(labelled()).doc, analysis).map((item: any) => item.field);
     expect(fields).toEqual(["hit", "hit", "hitter"]);
+  });
+
+  it("lists a sure winner beside an end too close to call, and no end the labels did not see", () => {
+    const analysis = structuredClone(ANALYSIS);
+    analysis.summary.end.call = "too close to call";
+    analysis.summary.end.winner = "far";
+    const end = check.disagreements(core.buildGolden(labelled()).doc, analysis).find((item: any) => item.field === "end");
+    expect(end).toMatchObject({ mine: { timeMs: 4000, how: "in", winner: "near" }, theirs: { timeMs: 4000, how: "too close to call", winner: "far" } });
+    const unseen = labelled();
+    core.setRallyEnd(unseen, 0, 4000, null);
+    expect(check.disagreements(core.buildGolden(unseen).doc, ANALYSIS).map((item: any) => item.field)).not.toContain("end");
   });
 
   it("refuses an analysis of another video and passes an empty one", () => {
@@ -230,11 +243,27 @@ describe("labeller check: freezing and the change log", () => {
     expect(out.labels["3000"]).toEqual(["clear"]);
   });
 
-  it("leaves unresolved items out of the checked file and says so", () => {
+  it("will not save the checked file while a disagreement is open", () => {
     const state = checking();
     check.resolve(state, 1, "kept");
-    const { doc, warnings } = check.buildChecked(state);
-    expect(doc.checked.listed.map((item: any) => item.field)).toEqual(["marks.cross"]);
-    expect(warnings.some((w: string) => w.includes("not resolved"))).toBe(true);
+    expect(() => check.buildChecked(state)).toThrow(/7 disagreement\(s\) not checked yet/);
+  });
+
+  it("kept or changed is whether the labels changed there, when resolved and again when saved", () => {
+    const state = checking();
+    core.setName(state, 1, "clear");
+    expect(check.resolve(state, 0, "kept")).toBe("changed"); // Keep mine after changing the name
+    expect(check.resolve(state, 1, "changed")).toBe("kept"); // Done with the cross mark as it was
+    state.frozen.listed.forEach((item: any, i: number) => i > 1 && check.resolve(state, i, "cantTell"));
+    core.setName(state, 1, "lift");
+    core.cycleMark(state, 1, "cross");
+    expect(check.buildChecked(state).doc.checked.listed.slice(0, 3).map((item: any) => item.outcome)).toEqual(["kept", "changed", "cantTell"]);
+  });
+
+  it("a new hitter on the hit that ended the rally changes its end", () => {
+    const state = checking();
+    const end = state.frozen.listed.findIndex((item: any) => item.field === "end");
+    core.setHitter(state, 3, "far");
+    expect(check.resolve(state, end, "kept")).toBe("changed");
   });
 });

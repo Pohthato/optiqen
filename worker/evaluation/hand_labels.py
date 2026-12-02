@@ -17,8 +17,8 @@ call says; a shot not followed to the floor says nothing about the end. The reas
 in, forced or unforced) and the turn are scored against the analysis's own.
 
 A checked file (`<clip>.checked.json` beside `<clip>.labels.json`) is scored too, and the report
-says how many of the disagreements listed were changed and how many of those changes took the
-analysis's answer. What the labeller could not tell is left out of the checked score. The true
+says how many of the disagreements listed were changed and on how many of those the checked labels
+now give the analysis's answer. What the labeller could not tell is left out of the checked score. The true
 accuracy lies between the two scores: the blind one counts the labeller's own misses against the
 analysis, the checked one may count a doubtful change in its favour.
 """
@@ -34,7 +34,7 @@ from typing import Any
 
 import numpy as np
 
-from evaluation.golden import GOLDEN_SHOT_LABELS, MARKS, labels_for, validate_golden, winner_of
+from evaluation.golden import GOLDEN_SHOT_LABELS, HOWS, MARKS, PLAYERS, labels_for, validate_golden, winner_of
 from evaluation.metrics import macro_f1, macro_f1_interval, match_events
 
 TOLERANCE_MS = 250.0  # hits timed by eye, some with the racket blurred or hidden
@@ -62,7 +62,6 @@ class ClipLabels:
     turn: float | str | None  # the hit it turned at, "none", or None when not said
     ignored_ms: tuple[float, ...] = ()  # hits the labeller could not tell were hits: not scored either way
     listed: tuple[dict, ...] = ()  # a checked file's disagreements, with what was done about each
-    changes: tuple[dict, ...] = ()  # a checked file's changes made after the analysis was seen
 
 
 def read_label_file(path: Path) -> ClipLabels:
@@ -101,7 +100,7 @@ def read_label_file(path: Path) -> ClipLabels:
         doc["clipId"], hits,
         None if "reason" in rally_unsure else rally.get("reason"),
         None if "turn" in rally_unsure else rally.get("turn"),
-        tuple(ignored), tuple(checked.get("listed", [])), tuple(checked.get("changes", [])),
+        tuple(ignored), tuple(checked.get("listed", [])),
     )
 
 
@@ -141,20 +140,18 @@ def said_end(analysis: dict[str, Any]) -> dict[str, Any] | None:
 
 def match_clip(labels: ClipLabels, analysis: dict[str, Any], tolerance_ms: float = TOLERANCE_MS) -> tuple[list[dict], list[dict]]:
     """Each labelled hit with what was found for it, and the found hits that match none. The hit
-    that ended the rally also carries how the analysis ended it. A found hit near one the
-    labeller could not tell was a hit is left out."""
+    that ended the rally also carries how the analysis ended it. The hits the labeller could not
+    tell were hits are matched like the others, so a found hit closer to a labelled one still counts
+    for it; the found hits matched to them, and any other found hit near them, are left out."""
     hits = labels.hits
     shots = analysis.get("shots") or []
-    found = [
-        event for event in analysis["events"]
-        if event["type"] == "contact" and not any(abs(event["timeMs"] - time) <= tolerance_ms for time in labels.ignored_ms)
-    ]
+    found = [event for event in analysis["events"] if event["type"] == "contact"]
 
     def shot_at(time_ms: float) -> dict[str, Any] | None:
         near = [shot for shot in shots if abs(shot["hitMs"] - time_ms) <= SHOT_WITHIN_MS]
         return min(near, key=lambda shot: abs(shot["hitMs"] - time_ms)) if near else None
 
-    match = match_events([event["timeMs"] for event in found], [hit.time_ms for hit in hits], tolerance_ms)
+    match = match_events([event["timeMs"] for event in found], [hit.time_ms for hit in hits] + list(labels.ignored_ms), tolerance_ms)
     by_truth = {t: p for p, t in match.pairs}
     rows = []
     for t, hit in enumerate(hits):
@@ -176,7 +173,7 @@ def match_clip(labels: ClipLabels, analysis: dict[str, Any], tolerance_ms: float
     matched = set(by_truth.values())
     extras = []
     for p, event in enumerate(found):
-        if p not in matched:
+        if p not in matched and not any(abs(event["timeMs"] - time) <= tolerance_ms for time in labels.ignored_ms):
             shot = shot_at(event["timeMs"])
             extras.append({"timeMs": event["timeMs"], "hitter": None if shot is None else shot["hitter"], "evidence": event.get("evidence")})
     return rows, extras
@@ -264,7 +261,8 @@ def _rally_calls(rallies: list[dict], key: str) -> dict[str, int]:
 
 def _ends(rows: list[dict]) -> dict[str, Any] | None:
     """The rallies' ends against the labels: whether the analysis's last shot was the labelled
-    last hit, how often it called the end (in, out or net) and was right, and the same for the winner."""
+    last hit, how often it called the end (in, out or net) and was right, and the same for the winner
+    where the labels say who won."""
     ended = [row for row in rows if row["end"] is not None]
     if not ended:
         return None
@@ -276,7 +274,7 @@ def _ends(rows: list[dict]) -> dict[str, Any] | None:
             "lastShot": row["shot"] is not None and row["shot"] == said.get("shot"), "said": row["saidEnd"],
         })
     called = [rally for rally in rallies if (rally["said"] or {}).get("call") in ("in", "out", "net")]
-    won = [rally for rally in rallies if (rally["said"] or {}).get("winner") is not None]
+    won = [rally for rally in rallies if rally["winner"] is not None and (rally["said"] or {}).get("winner") is not None]
     return {
         "labelled": len(rallies), "lastShot": sum(rally["lastShot"] for rally in rallies),
         "called": len(called), "right": sum(rally["said"]["call"] == rally["end"] for rally in called),
@@ -345,7 +343,8 @@ def _line(title: str, report: dict[str, Any]) -> str:
                  f" winner called {ends['winnerCalled']} (right {ends['winnerRight']})")
     for rally in (ends or {}).get("rallies", []):
         said = rally["said"]
-        text += f"\n  end    {rally['timeMs'] / 1000:6.2f} s {rally['hitter']:4s} {rally['name']}: {rally['end']}, {rally['winner']} won; said "
+        won = f"{rally['winner']} won" if rally["winner"] else "winner not known"
+        text += f"\n  end    {rally['timeMs'] / 1000:6.2f} s {rally['hitter'] or '-':4s} {rally['name']}: {rally['end']}, {won}; said "
         if said is None:
             text += "nothing (no shots)"
             continue
@@ -354,7 +353,7 @@ def _line(title: str, report: dict[str, Any]) -> str:
             text += " (" + ", ".join(f"{said['p'][kind]:.2f} {kind}" for kind in ("in", "out", "net")) + f"; {said['winner'] or 'winner too close to call'})"
         text += f" at shot {said['shot']} ({said['hitMs'] / 1000:.2f} s)" + ("" if rally["lastShot"] else ", not the labelled last hit")
     for row in report["missed"]:
-        text += f"\n  missed {row['timeMs'] / 1000:6.2f} s {row['hitter']:4s} {row['name']}"
+        text += f"\n  missed {row['timeMs'] / 1000:6.2f} s {row['hitter'] or '-':4s} {row['name']}"
     for row in report["extra"]:
         text += f"\n  extra  {row['timeMs'] / 1000:6.2f} s {row['hitter'] or '-':4s} ({row['evidence']})"
     for row in report["wrongHitter"]:
@@ -362,25 +361,37 @@ def _line(title: str, report: dict[str, Any]) -> str:
     return text
 
 
-def _to_the_analysis(change: dict[str, Any]) -> bool:
-    """Whether a change took the analysis's answer: for a name, one it scores as is among those
-    the analysis called, however it is written."""
-    said = change.get("analysisSaid")
-    if said is None:
+def _agrees(item: dict[str, Any], labels: ClipLabels, tolerance_ms: float) -> bool:
+    """Whether the labels as saved give the analysis's answer to a disagreement listed: for a name,
+    one it scores as is among those the analysis called, however it is written; for the end, the
+    same last hit, and how it ended and who won wherever the analysis said."""
+    field, theirs = item["field"], item["theirs"]
+    if field == "hit":
+        return any(abs(hit.time_ms - item["timeMs"]) <= tolerance_ms for hit in labels.hits) == theirs
+    if field == "end":
+        ended = next((hit for hit in labels.hits if hit.end is not None), None)
+        if ended is None or ended.time_ms != theirs["timeMs"]:
+            return False
+        how = theirs["how"] not in HOWS or ended.end == theirs["how"]
+        won = theirs.get("winner") not in PLAYERS or (ended.hitter is not None and winner_of(ended.hitter, ended.end) == theirs["winner"])
+        return how and won
+    if field in RALLY_FIELDS:
+        return getattr(labels, field) == theirs
+    hit = next((hit for hit in labels.hits if hit.time_ms == item["timeMs"]), None)
+    if hit is None:
         return False
-    if change["field"] == "name":
-        return bool(set(labels_for(change.get("after") or "")) & set(str(said).split(" or ")))
-    return change.get("after") == said
+    if field == "hitter":
+        return hit.hitter == theirs
+    if field == "name":
+        return bool(set(hit.labels) & set(str(theirs).split(" or ")))
+    return hit.marks.get(field.split(".", 1)[1]) == theirs
 
 
-def _changes(labels: ClipLabels) -> dict[str, int]:
-    """A checked file's disagreements listed, how many the labeller changed, and how many changes
-    took the analysis's answer."""
-    return {
-        "listed": len(labels.listed),
-        "changed": sum(item["outcome"] == "changed" for item in labels.listed),
-        "toTheAnalysis": sum(_to_the_analysis(change) for change in labels.changes),
-    }
+def _changes(labels: ClipLabels, tolerance_ms: float = TOLERANCE_MS) -> dict[str, int]:
+    """A checked file's disagreements listed, how many the labeller changed, and on how many of
+    those the labels now give the analysis's answer."""
+    changed = [item for item in labels.listed if item["outcome"] == "changed"]
+    return {"listed": len(labels.listed), "changed": len(changed), "toTheAnalysis": sum(_agrees(item, labels, tolerance_ms) for item in changed)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -412,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
                 pooled[pool][0].extend(rows)
                 pooled[pool][1].extend(extras)
                 pooled[pool][2].append(rally)
-        entry["changes"] = None if checked is None else _changes(checked)
+        entry["changes"] = None if checked is None else _changes(checked, args.tolerance_ms)
         if checked is not None:
             changes = entry["changes"]
             print(f"  changed after seeing the analysis: {changes['changed']} of {changes['listed']} listed, {changes['toTheAnalysis']} to the analysis's answer")

@@ -8,7 +8,7 @@ from io import StringIO
 from pathlib import Path
 
 from evaluation.golden import winner_of
-from evaluation.hand_labels import ClipLabels, _changes, checked_beside, main, match_clip, read_label_file, score_rally, summarise
+from evaluation.hand_labels import ClipLabels, LabelledHit, _changes, checked_beside, main, match_clip, read_label_file, score_rally, summarise
 
 
 def shot(time_ms, hitter, name, cross=None, backhand=None, jump=None):
@@ -92,7 +92,7 @@ class ReadLabelFileTests(unittest.TestCase):
             {"field": "name", "timeMs": 2510, "mine": "chop net", "theirs": "drop", "outcome": "cantTell"},
             {"field": "hit", "timeMs": 4880, "mine": True, "theirs": False, "outcome": "cantTell"},
             {"field": "hitter", "timeMs": 1820, "mine": "near", "theirs": "far", "outcome": "cantTell"},
-            {"field": "marks.cross", "timeMs": 3380, "mine": True, "theirs": "straight", "outcome": "cantTell"},
+            {"field": "marks.cross", "timeMs": 3380, "mine": True, "theirs": False, "outcome": "cantTell"},
             {"field": "reason", "timeMs": None, "mine": "unforced", "theirs": "forced", "outcome": "cantTell"},
         ]
         labels = read_label_file(write(self.folder.name, "Clip 3.checked.json", label_doc("Clip 3", CLIP3, end=(7260, "out"), reason="unforced", checked=checked_block(listed))))
@@ -254,15 +254,50 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual((clip["blind"]["names"]["found"]["right"], clip["checked"]["names"]["found"]["right"]), (0, 1))
         self.assertEqual(clip["changes"], {"listed": 2, "changed": 1, "toTheAnalysis": 1})
 
-    def test_a_name_changed_to_one_the_analysis_called_counts_however_it_is_written(self):
-        changes = (
-            {"timeMs": 1000, "field": "name", "before": "chop", "after": "backhand drop", "analysisSaid": "drop"},
-            {"timeMs": 2000, "field": "name", "before": "clear", "after": "lift", "analysisSaid": "drop or lift"},
-            {"timeMs": 3000, "field": "name", "before": "smash", "after": "clear", "analysisSaid": "drop"},
-            {"timeMs": 4000, "field": "hit", "before": True, "after": False, "analysisSaid": False},
-            {"timeMs": 5000, "field": "hitter", "before": "near", "after": "far", "analysisSaid": None},
+    def test_changes_to_the_analysiss_answer_are_counted_against_the_labels_as_saved(self):
+        no_marks = {"cross": None, "backhand": None, "jump": None}
+        hits = [
+            LabelledHit(1000, "near", "backhand drop", ("drop",), marks=no_marks),
+            LabelledHit(2000, "far", "lift", ("lift",), marks=no_marks),
+            LabelledHit(3000, "near", "clear", ("clear",), marks=no_marks),
+            LabelledHit(4000, "far", "smash", ("smash",), "out", {"cross": False, "backhand": None, "jump": None}),
+        ]
+        listed = (
+            {"field": "name", "timeMs": 1000, "mine": "chop", "theirs": "drop", "outcome": "changed"},
+            {"field": "name", "timeMs": 2000, "mine": "clear", "theirs": "drop or lift", "outcome": "changed"},
+            {"field": "name", "timeMs": 3000, "mine": "smash", "theirs": "drop", "outcome": "changed"},
+            {"field": "hit", "timeMs": 5000, "mine": True, "theirs": False, "outcome": "changed"},
+            {"field": "marks.cross", "timeMs": 4000, "mine": True, "theirs": False, "outcome": "changed"},
+            {"field": "end", "timeMs": None, "mine": {"timeMs": 4000, "how": "in", "winner": "far"}, "theirs": {"timeMs": 4000, "how": "out", "winner": "near"}, "outcome": "changed"},
+            {"field": "reason", "timeMs": None, "mine": "winner", "theirs": "unforced", "outcome": "changed"},
+            {"field": "hitter", "timeMs": 4000, "mine": "far", "theirs": "near", "outcome": "kept"},
         )
-        self.assertEqual(_changes(ClipLabels("Clip 1", [], None, None, changes=changes))["toTheAnalysis"], 3)
+        # The name at 3000 and the reason changed, but not to what the analysis said.
+        self.assertEqual(_changes(ClipLabels("Clip 1", hits, "forced", None, listed=listed)), {"listed": 8, "changed": 7, "toTheAnalysis": 5})
+
+    def test_cant_tell_on_a_hit_leaves_the_hits_around_it_matched(self):
+        labels = ClipLabels("Clip 1", [LabelledHit(3300, "near", "clear", ("clear",))], None, None, ignored_ms=(3600,))
+        rows, extras = match_clip(labels, analysis([3390, 3610], []))
+        # 3390 is within the tolerance of the hit at 3600 too, but closer to 3300; 3610 is the hit
+        # the labeller could not tell, so it counts neither way.
+        self.assertEqual([row["foundMs"] for row in rows], [3390])
+        self.assertEqual(extras, [])
+
+    def test_cant_tell_on_the_end_hitter_leaves_the_winner_unscored(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            clip3 = write(folder, "Clip 3.labels.json", label_doc("Clip 3", CLIP3, end=(7260, "out")))
+            listed = [{"field": "hitter", "timeMs": 7260, "mine": "near", "theirs": "far", "outcome": "cantTell"}]
+            write(folder, "Clip 3.checked.json", label_doc("Clip 3", CLIP3, end=(7260, "out"), checked=checked_block(listed)))
+            found = analysis([1170, 1820, 7260], [(1170, "far", "serve"), (1820, "near", "net"), (7260, "far", "push")])
+            found["summary"] = {"end": {"shot": 3, "hitter": "far", "call": "out", "p": {"in": 0.0, "out": 0.9, "net": 0.1}, "winner": "near"}}
+            write(folder, "3.json", found)
+            with redirect_stdout(StringIO()) as printed:
+                main([f"{clip3}={folder / '3.json'}", "--out", str(folder / "report.json")])
+            report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+        ends = report["clips"]["Clip 3"]["checked"]["ends"]
+        self.assertEqual((ends["called"], ends["right"], ends["winnerCalled"], ends["winnerRight"]), (1, 1, 0, 0))
+        self.assertIn("winner called 0 (right 0)", printed.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

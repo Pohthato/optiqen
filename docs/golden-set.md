@@ -18,7 +18,8 @@ results/<clipId>.json          the worker's job output for the same clip
 ```
 
 Keep the source videos outside git (they are large and private); the labels and
-results are small and belong in the repo or the team drive.
+results are small and belong in the repo or the team drive. `evaluation.evaluate`
+reads only the blind files; `evaluation.hand_labels` scores the checked ones.
 
 ## The labeller
 
@@ -75,16 +76,17 @@ across the top; each shows what to do next and how far you are.
    refused) and lists where it disagrees with your blind labels: a hit only one
    side has, a different hitter, a name whose scored names leave out the
    analysis's call ("drop or lift" agrees with either), a cross, backhand or jump
-   you said yes or no to where the analysis called the other, and a different
-   end, reason or turn (with the turn by the chances of winning beside it). An
-   answer of "too close to call", or a question you left open, is not listed.
+   you said yes or no to where the analysis called the other, a different end
+   (the hit it ended on, or how it ended or who won where you both said), and a
+   different reason or turn (with the turn by the chances of winning beside it).
+   An answer of "too close to call", or a question you left open, is not listed.
    Click an item to see its moment, then **Keep mine**, **Can't tell**, or
    **Change mine**, which opens the Hits or Rallies step on it until you press
-   **Done** (it counts as changed only if you changed something). Adding or
-   deleting a hit re-alternates the hitters after it, so check them. **Save
-   checked labels** downloads `<clipId>.checked.json`; items you have not
-   resolved are left out of it. **Start over** clears the clip in the labeller;
-   saved files stay as they are.
+   **Done**. Keep mine and Done both record the item as changed if your labels
+   now differ from the blind ones there, and as kept if not. Adding or deleting
+   a hit re-alternates the hitters after it, so check them. **Save checked
+   labels** downloads `<clipId>.checked.json` once every item has an answer.
+   **Start over** clears the clip in the labeller; saved files stay as they are.
 
 **Save labels** downloads `<clipId>.labels.json`; work also autosaves in the
 browser, the check included, and **Load labels** resumes a saved file. Shuttle
@@ -179,8 +181,9 @@ python -m evaluation.hand_labels "Clips/Clip 11.labels.json=Clips/Clip 11.analys
 
 It scores the analysis against the blind labels and, when `Clip 11.checked.json`
 sits beside them, against the checked ones too, then prints "changed after seeing
-the analysis: n of m listed, k to the analysis's answer". What you could not tell
-is left out of the checked score. Read the two lines as bounds: the blind one
+the analysis: n of m listed, k to the analysis's answer", where k counts the
+changed items on which the checked labels now say what the analysis said. What you
+could not tell is left out of the checked score. Read the two lines as bounds: the blind one
 counts your own misses against the analysis, the checked one may count a doubtful
 change in its favour, and the true accuracy lies between them.
 

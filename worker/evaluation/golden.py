@@ -312,6 +312,8 @@ def load_golden_dir(directory: Path) -> list[dict[str, Any]]:
     documents: list[dict[str, Any]] = []
     problems: list[str] = []
     for path in sorted(Path(directory).glob("*.json")):
+        if path.name.endswith(".checked.json"):
+            continue  # labels checked against an analysis: evaluation.hand_labels scores them beside the blind ones
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:

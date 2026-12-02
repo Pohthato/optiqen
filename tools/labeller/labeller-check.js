@@ -91,8 +91,9 @@
       for (const mark of core.MARKS) {
         const said = name[mark];
         if (hit.marks[mark] === null || !said || said.call === TOO_CLOSE) continue;
+        // The analysis gives the chance of the mark; p is the chance of its own answer.
         const theirs = said.call === mark;
-        if (theirs !== hit.marks[mark]) items.push({ field: `marks.${mark}`, timeMs, mine: hit.marks[mark], theirs, p: said.p });
+        if (theirs !== hit.marks[mark]) items.push({ field: `marks.${mark}`, timeMs, mine: hit.marks[mark], theirs, p: theirs ? said.p : 1 - said.p });
       }
     });
     const matched = new Set(pairs.map(([p]) => p));
@@ -110,13 +111,16 @@
       if (Number.isInteger(call)) return hitAtShot.has(call) ? hitAtShot.get(call) : `shot ${call}`;
       return call === "no turn" ? "none" : call ?? null;
     };
+    // The end: the hit it ended on, how, and who won. How and who won are compared only where
+    // both sides said; the analysis can be sure of the winner and not of how.
     const end = summary.end;
-    if (rally.end && end && core.HOWS.includes(end.call)) {
+    if (rally.end && end) {
       const last = shots[shots.length - 1];
-      const theirs = { timeMs: hitAtShot.has(last.shot) ? hitAtShot.get(last.shot) : last.hitMs, how: end.call };
-      if (theirs.timeMs !== rally.end.timeMs || theirs.how !== rally.end.how) {
-        items.push({ field: "end", timeMs: null, mine: { timeMs: rally.end.timeMs, how: rally.end.how }, theirs, p: end.p });
-      }
+      const mine = { timeMs: rally.end.timeMs, how: rally.end.how, winner: core.PLAYERS.includes(rally.winner) ? rally.winner : null };
+      const theirs = { timeMs: hitAtShot.has(last.shot) ? hitAtShot.get(last.shot) : last.hitMs, how: end.call, winner: end.winner };
+      const how = mine.how !== null && core.HOWS.includes(theirs.how) && theirs.how !== mine.how;
+      const winner = mine.winner !== null && core.PLAYERS.includes(theirs.winner) && theirs.winner !== mine.winner;
+      if (theirs.timeMs !== mine.timeMs || how || winner) items.push({ field: "end", timeMs: null, mine, theirs, p: end.p });
     }
     const reasons = summary.reasons || {};
     const reason = REASON_CALLS[reasons.call];
@@ -158,29 +162,48 @@
     frozen.active = index;
   }
 
+  /**
+   * Whether the labels now differ from the blind ones at a disagreement: the log holds a change to
+   * its field on its hit (for a hit, any within the matching tolerance; for the end, also the
+   * hitter of the hit it ended on, which decides who won).
+   */
+  function changedFor(state, item) {
+    return frozenOf(state).changes.some(change => {
+      if (item.timeMs === null) {
+        return change.timeMs === null ? change.field === item.field : item.field === "end" && change.field === "hitter" && change.timeMs === item.mine.timeMs;
+      }
+      if (change.field !== item.field || change.timeMs === null) return false;
+      return item.field === "hit" ? Math.abs(change.timeMs - item.timeMs) <= TOLERANCE_MS : change.timeMs === item.timeMs;
+    });
+  }
+
+  const outcomeOf = (state, item, outcome) => (outcome === "cantTell" ? outcome : changedFor(state, item) ? "changed" : "kept");
+
+  /** Can't tell, or else kept or changed as the labels now stand there, whichever was pressed; returns the outcome. */
   function resolve(state, index, outcome) {
     const frozen = frozenOf(state);
     if (!core.OUTCOMES.includes(outcome)) throw new Error(`Unknown outcome: ${outcome}`);
     if (!frozen.listed[index]) throw new Error(`No disagreement at index ${index}`);
-    frozen.listed[index].outcome = outcome;
+    frozen.listed[index].outcome = outcomeOf(state, frozen.listed[index], outcome);
+    return frozen.listed[index].outcome;
   }
 
   /** The checked labels: the labels as they are now, the analysis they were checked against, what was done about each disagreement, and every change. */
   function buildChecked(state) {
     const frozen = frozenOf(state);
     if (!frozen.analysis) throw new Error("Load the clip's analysis before saving checked labels.");
+    const open = frozen.listed.filter(item => item.outcome === null).length;
+    if (open) throw new Error(`${open} disagreement(s) not checked yet: Keep mine, Change mine or Can't tell on each before saving.`);
     const { doc, warnings } = core.buildGolden(state);
     if (doc.rallies.length !== 1) throw new Error("The checked labels must keep the clip's one rally.");
-    const resolved = frozen.listed.filter(item => item.outcome !== null);
-    const open = frozen.listed.length - resolved.length;
-    if (open) warnings.push(`${open} disagreement(s) not resolved yet: they were left out of the checked file.`);
+    // Kept or changed again, for edits made after an item was resolved.
     doc.checked = {
       analysis: { file: frozen.analysis.file, sha256: frozen.analysis.sha256 },
-      listed: resolved.map(item => ({ field: item.field, timeMs: item.timeMs, mine: item.mine, theirs: item.theirs, outcome: item.outcome })),
+      listed: frozen.listed.map(item => ({ field: item.field, timeMs: item.timeMs, mine: item.mine, theirs: item.theirs, outcome: outcomeOf(state, item, item.outcome) })),
       changes: frozen.changes.map(change => ({ ...change })),
     };
     return { doc, warnings };
   }
 
-  return { matchTimes, analysisProblem, disagreements, freeze, startChecking, setActive, resolve, buildChecked };
+  return { matchTimes, analysisProblem, disagreements, freeze, startChecking, setActive, changedFor, resolve, buildChecked };
 });

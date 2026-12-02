@@ -175,6 +175,13 @@ class LoadGoldenDirTests(unittest.TestCase):
             self.assertIn("b.json", message)
             self.assertIn("c.json", message)
 
+    def test_checked_files_are_left_to_the_hand_label_scorer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "Clip 11.labels.json").write_text(json.dumps(v2(lambda d: d.pop("checked"))))
+            (directory / "Clip 11.checked.json").write_text(json.dumps(V2))
+            self.assertEqual([doc["clipId"] for doc in load_golden_dir(directory)], ["Clip 11"])
+
 
 V2 = {
     "schemaVersion": 2,
